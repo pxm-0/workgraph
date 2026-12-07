@@ -126,5 +126,5 @@ plus the fixtures.
 - Restructuring workgraph's own folders to match "AI folder structure" layouts. `prompts/`,
   `skills/`, `pipelines/`, memory and `config/protected.toml` already cover that pattern, and
   moving them would churn `build.rs` and the protected-path lists for no change in behaviour.
-- A `CLAUDE.md` for this repo. It would help interactive sessions and do nothing for stages. If
-  wanted, it's a separate five-minute change.
+- Using `CLAUDE.md` as the pack. This repo's `CLAUDE.md` is for interactive sessions; stages never
+  read it, and a target repo's `CLAUDE.md` is not a substitute for a validated pack.
