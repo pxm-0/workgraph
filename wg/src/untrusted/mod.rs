@@ -81,6 +81,12 @@ pub fn escalation(e: WireEscalation) -> Result<Escalation, String> {
     if id.is_empty() {
         return Err("an escalation has no id".into());
     }
+    // The kernel's runtime-verification questions (§9.6): an answer to one can approve a harness
+    // change or drop runtime evidence, so no agent may raise or shadow one.
+    let upper = id.to_ascii_uppercase();
+    if upper.starts_with("RUNTIME-") || upper.starts_with("HARNESS-") {
+        return Err(format!("escalation id {id} is reserved for the kernel"));
+    }
     Ok(Escalation {
         id,
         severity: sev,

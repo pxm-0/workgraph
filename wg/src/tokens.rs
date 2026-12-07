@@ -44,6 +44,129 @@
 //! ```compile_fail
 //! let _: wg::tokens::SelfMergeDecision = serde_json::from_str("{}").unwrap();
 //! ```
+//!
+//! ```compile_fail
+//! let _: wg::tokens::RuntimeEvidence = serde_json::from_str("{}").unwrap();
+//! ```
+
+/// What the kernel validated from one evidence check's run (design §9.6): the tree and base it ran
+/// against, the harness exit, each mapped feature's result and artifact hashes, the features left
+/// out at baseline, ids the task removed from the map, and the sha256 of the task's harness diff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RuntimeEvidence(RuntimeBody);
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeBody {
+    check: String,
+    label: String,
+    tree: String,
+    base: String,
+    harness_exit: i64,
+    passed: bool,
+    features: Vec<RuntimeFeature>,
+    left_out: Vec<String>,
+    removed: Vec<String>,
+    harness_change: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RuntimeFeature {
+    id: String,
+    passed: bool,
+    artifacts: Vec<(String, String)>,
+}
+
+/// Where an evidence run stands against the base pin (design §9.6).
+pub struct RuntimePin<'a> {
+    pub base: &'a str,
+    pub left_out: Vec<String>,
+    pub removed: Vec<String>,
+    pub harness_change: Option<String>,
+}
+
+impl RuntimeEvidence {
+    pub(crate) fn new(
+        check: &str,
+        label: &str,
+        ev: &crate::runtime_verify::Evidence,
+        pin: RuntimePin,
+    ) -> RuntimeEvidence {
+        let passed = ev
+            .features
+            .iter()
+            .all(|f| f.passed || pin.left_out.contains(&f.id));
+        RuntimeEvidence(RuntimeBody {
+            check: check.into(),
+            label: label.into(),
+            tree: ev.tree.clone(),
+            base: pin.base.into(),
+            harness_exit: ev.harness_exit,
+            passed,
+            features: ev
+                .features
+                .iter()
+                .map(|f| RuntimeFeature {
+                    id: f.id.clone(),
+                    passed: f.passed,
+                    artifacts: f
+                        .artifacts
+                        .iter()
+                        .map(|a| (a.path.clone(), a.sha256.clone()))
+                        .collect(),
+                })
+                .collect(),
+            left_out: pin.left_out,
+            removed: pin.removed,
+            harness_change: pin.harness_change,
+        })
+    }
+
+    pub(crate) fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(&self.0).expect("serializes")
+    }
+
+    pub(crate) fn restore(v: &serde_json::Value) -> Result<RuntimeEvidence, String> {
+        serde_json::from_value(v.clone())
+            .map(RuntimeEvidence)
+            .map_err(|e| format!("bad runtime evidence token: {e}"))
+    }
+
+    pub fn check(&self) -> &str {
+        &self.0.check
+    }
+    pub fn label(&self) -> &str {
+        &self.0.label
+    }
+    pub fn tree(&self) -> &str {
+        &self.0.tree
+    }
+    pub fn base(&self) -> &str {
+        &self.0.base
+    }
+    /// Every mapped feature passed, except those left out at baseline.
+    pub fn passed(&self) -> bool {
+        self.0.passed
+    }
+    pub fn harness_change(&self) -> Option<&str> {
+        self.0.harness_change.as_deref()
+    }
+    pub fn removed(&self) -> &[String] {
+        &self.0.removed
+    }
+    pub fn left_out(&self) -> &[String] {
+        &self.0.left_out
+    }
+    /// `(id, passed)` per mapped feature.
+    pub fn features(&self) -> Vec<(&str, bool)> {
+        self.0
+            .features
+            .iter()
+            .map(|f| (f.id.as_str(), f.passed))
+            .collect()
+    }
+}
 
 /// Where a check ran: the repo's dev stack on the Mac, or the sim sandbox (design §8.5 step 7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

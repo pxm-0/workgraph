@@ -1902,22 +1902,52 @@ covers six cases:
   The check is a line scan, not a YAML parser, so flow style fails closed. Preflight also needs
   `.workgraph/verify/run` at `origin/<default>`.
 
-Until step 2 lands, an evidence check listed in `qa_checks` runs without `WG_EVIDENCE_DIR`, so its
-compose call fails and blames units. Do not list one before then.
+**Built: kernel wiring (step 2).** `wg/src/engine/evidence.rs`, called from the driver's checks
+step:
+
+- `CheckExec::run_evidence` passes `WG_EVIDENCE_DIR`, kills the check's process group when it
+  returns, then runs `<factory_compose> rm -fsv verify` with the same environment (compose
+  interpolates the variable into the mount, so `rm` needs it too). Only the real runner
+  implements it. A runner that refuses (the replay runner, or one with no `factory_compose`) is
+  treated like exit 75.
+- Each run gets a fresh private dir, removed afterwards on every path (a failed removal is
+  journaled). The harness pin is checked first: a non-empty harness diff from the base whose
+  `HARNESS-<sha12>` is undecided asks the owner, and no unit is blamed and nothing is parked on
+  what that harness said. Then a failed `rm`, or exit 75, parks the task as `RUNTIME-<n>` with
+  the options "rerun" and "drop runtime evidence for this task". The number grows with each
+  answered park, so a second park asks a new question. Any `RUNTIME-*` answer that starts with
+  "drop" exempts the task: its evidence checks never run and publish does not need them. Agents
+  may not raise escalations with `RUNTIME-` or `HARNESS-` ids.
+- A rerun cannot pick up a harness fix made on the default branch, because the kept worktree
+  keeps its old fork point. The park's recommendation says so: drop is the way out.
+- Validation uses the map at the tree under test. The `CheckResult` passes when the evidence is
+  valid and every feature passed except those left out at baseline. Its tail is written by the
+  kernel. Valid bytes are stored in `<run>/evidence/<label>/<check>/`, and the
+  `RuntimeEvidence` token is journaled and saved in `tokens.jsonl`.
+- The base pin is taken when the run starts: the fork point from `origin/<default>` in a shift,
+  `HEAD` in place. The pinned diff is `git diff --binary` plus each untracked file's mode and
+  the sha256 of its raw bytes (a symlink by its target). `HARNESS-<sha12>` lists the mapped ids
+  the task removed. Evidence counts only once a decision with that id exists. As with
+  `accepted_risk`, any answer counts as the decision.
+- The baseline runs the evidence checks with the gate. A feature that fails there is left out
+  and journaled as `runtime_baseline`. Invalid evidence, exit 75, or every mapped feature
+  failing parks the task as "broken on main" ("broken at this task's baseline tree" on a
+  rerun). The rerun floor is kept per check: `first_baseline` carries `<check>/` plus
+  `<check>/<feature>` from the first run whose baseline of that check finished. A check with no
+  such run takes this baseline as its first; a check with one may leave out only the features
+  that failed there.
+- Once QA has started, every recheck reruns the QA set, evidence checks included
+  (`command_check::checks`).
+- `qa_verified_at`, and therefore publish, needs each evidence check's latest token to pass at
+  the tree, with any harness change decided.
+- A tainted task asks the owner (`RUNTIME-<n>`) at its first evidence run, because evidence in
+  the sandbox needs job protocol 2. Dropping the evidence lets the task go on in the sandbox.
+  `sandbox_blocker` ignores evidence checks.
+- If the evidence runner itself fails (a git or filesystem error), the check is unavailable,
+  exactly as when a check cannot start.
 
 Not built, each waiting for the owner's yes, in this order:
 
-2. **Kernel wiring** in `checks.rs`, plus `RuntimeEvidence` as a token. `CheckExec` gains an env
-   argument, in both the real and the replay impl. This step also covers:
-   - the work dir;
-   - kill and `rm` before validating;
-   - exit 75;
-   - the kernel-written tail;
-   - the base pin and the harness escalation;
-   - rechecks after a fix;
-   - the per-feature baseline;
-   - `qa_verified_at` and publish honouring left-out features;
-   - the protocol-2 park for tainted tasks.
 3. **Finalize:** the step that writes `.haruspex/evidence/<task>/runtime/`, and §9.5's step 1
    requirement.
 4. **One real harness**, landed and run as described under "The first harness". Until one

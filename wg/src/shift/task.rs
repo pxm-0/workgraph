@@ -340,11 +340,16 @@ pub fn work(e: &Env, repo: &RepoCfg, i: &Issue, resume: bool) -> Result<Done, St
 }
 
 /// The checks that failed at this task's first baseline, which ran on the fresh worktree before
-/// any Worker edit (the kernel orders the baseline first). `None` before any baseline ran.
+/// any Worker edit (the kernel orders the baseline first). For each runtime evidence check, from
+/// the first run whose baseline of it finished: `<check>/` and `<check>/<feature>` for each
+/// feature left out there (design §9.6; check names hold no `/`). `None` before any baseline ran.
 pub fn first_baseline(dirs: &Dirs, runs: &[String]) -> Option<Vec<String>> {
-    runs.iter().find_map(|r| {
-        let journal = crate::journal::read(&dirs.run(r).join("journal.jsonl")).ok()?;
-        let e = journal
+    let journals: Vec<Vec<Value>> = runs
+        .iter()
+        .filter_map(|r| crate::journal::read(&dirs.run(r).join("journal.jsonl")).ok())
+        .collect();
+    let mut out: Vec<String> = journals.iter().find_map(|j| {
+        let e = j
             .iter()
             .find(|e| e["kind"] == "checks_run" && e["label"] == "check:baseline")?;
         Some(
@@ -355,7 +360,28 @@ pub fn first_baseline(dirs: &Dirs, runs: &[String]) -> Option<Vec<String>> {
                 .filter_map(|x| x["name"].as_str().map(str::to_string))
                 .collect(),
         )
-    })
+    })?;
+    let mut seen = std::collections::BTreeSet::new();
+    for rb in journals
+        .iter()
+        .flatten()
+        .filter(|e| e["kind"] == "runtime_baseline")
+    {
+        let check = rb["check"].as_str().unwrap_or("");
+        if !seen.insert(check.to_string()) {
+            continue;
+        }
+        out.push(format!("{check}/"));
+        out.extend(
+            rb["left_out"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|f| f.as_str())
+                .map(|f| format!("{check}/{f}")),
+        );
+    }
+    Some(out)
 }
 
 /// Whether an earlier run of this task tainted it (a risky unit was built, or a unit turned risky):
@@ -614,6 +640,20 @@ mod tests {
             json!([{ "name": "test", "exit": 1 }, { "name": "lint", "exit": 1 }]),
         );
         assert_eq!(first_baseline(&dirs, &runs), Some(vec!["lint".to_string()]));
+        let j = Journal::open(&dirs.run("r-b").join("journal.jsonl"), "r-b").unwrap();
+        j.append(
+            "runtime_baseline",
+            json!({ "check": "verify", "left_out": ["list"] }),
+        )
+        .unwrap();
+        assert_eq!(
+            first_baseline(&dirs, &runs),
+            Some(
+                ["lint", "verify/", "verify/list"]
+                    .map(String::from)
+                    .to_vec()
+            )
+        );
     }
 
     #[test]

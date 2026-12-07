@@ -12,7 +12,28 @@ pub use crate::exec::proc::{Proc, RawOutput, RealProc, Spawn};
 pub trait CheckExec: Sync {
     /// `(exit code, 40-line tail)`; `Err` only when the runner itself cannot start.
     fn run(&self, label: &str, cmd: &str, timeout: Duration) -> Result<(i64, String), String>;
+    /// An evidence check (design §9.6): `run` with `WG_EVIDENCE_DIR` added to the environment,
+    /// nothing it started still running once it returns, then `cleanup` with the same
+    /// environment. A runner that cannot do all three refuses.
+    fn run_evidence(
+        &self,
+        _label: &str,
+        _cmd: &str,
+        _cleanup: &str,
+        _timeout: Duration,
+        _evidence_dir: &Path,
+    ) -> Result<EvidenceRun, String> {
+        Err("this check runner cannot run an evidence check".into())
+    }
 }
+
+/// What one evidence check left: the harness's `(exit, tail)` and the cleanup's.
+pub struct EvidenceRun {
+    pub harness: (i64, String),
+    pub cleanup: (i64, String),
+}
+
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// What the kernel asks of the repo.
 pub trait Repo: Sync {
@@ -20,6 +41,13 @@ pub trait Repo: Sync {
     fn tree(&self) -> Result<String, String>;
     /// The unified diff of `files` against HEAD, untracked files included as additions.
     fn diff(&self, files: &[String]) -> Result<String, String>;
+    /// The run's base pin (design §9.6): the fork point from `upstream`, or HEAD in place.
+    fn base(&self, upstream: Option<&str>) -> Result<String, String>;
+    /// The runtime-verification harness's change from `base` to the worktree, binary-exact and
+    /// untracked files included (`git::pin_diff`); empty when the task left it alone.
+    fn harness_diff(&self, base: &str) -> Result<String, String>;
+    /// The feature ids mapped at `base`.
+    fn base_features(&self, base: &str) -> Result<Vec<String>, String>;
 }
 
 /// What the kernel asks of Haruspex: deterministic reads and the ready-to-build gate.
@@ -88,6 +116,35 @@ impl CheckExec for ShellChecks {
             timeout,
         ))
     }
+
+    fn run_evidence(
+        &self,
+        _label: &str,
+        cmd: &str,
+        cleanup: &str,
+        timeout: Duration,
+        evidence_dir: &Path,
+    ) -> Result<EvidenceRun, String> {
+        if self.prefix.is_none() {
+            return Err("an evidence check runs only through the repo's factory_compose".into());
+        }
+        let mut env = crate::exec::env::scrubbed();
+        env.push((
+            "WG_EVIDENCE_DIR".into(),
+            evidence_dir.to_string_lossy().into_owned(),
+        ));
+        let harness =
+            crate::exec::run::run_shell_reaped(&self.command(cmd), &self.root, &env, timeout);
+        // The cleanup sees the same WG_EVIDENCE_DIR: compose interpolates it into the verify
+        // service's mount, so `rm` without it fails before removing anything.
+        let cleanup = crate::exec::run::run_shell_reaped(
+            &self.command(cleanup),
+            &self.root,
+            &env,
+            CLEANUP_TIMEOUT,
+        );
+        Ok(EvidenceRun { harness, cleanup })
+    }
 }
 
 pub struct GitRepo {
@@ -105,5 +162,27 @@ impl Repo for GitRepo {
 
     fn diff(&self, files: &[String]) -> Result<String, String> {
         crate::git::diff_with_new(&self.root, files)
+    }
+
+    fn base(&self, upstream: Option<&str>) -> Result<String, String> {
+        match upstream {
+            Some(u) => crate::git::git(&self.root, &["merge-base", u, "HEAD"], &[]),
+            None => crate::git::head(&self.root),
+        }
+    }
+
+    fn harness_diff(&self, base: &str) -> Result<String, String> {
+        crate::git::pin_diff(&self.root, base, crate::runtime_verify::HARNESS_DIR)
+    }
+
+    fn base_features(&self, base: &str) -> Result<Vec<String>, String> {
+        let dir = format!("{}/features/", crate::runtime_verify::HARNESS_DIR);
+        let names = crate::git::git(&self.root, &["ls-tree", "--name-only", base, &dir], &[])?;
+        Ok(names
+            .lines()
+            .filter_map(|p| p.strip_prefix(&dir)?.strip_suffix(".md"))
+            .filter(|id| *id != "README")
+            .map(str::to_string)
+            .collect())
     }
 }

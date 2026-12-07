@@ -15,7 +15,7 @@ pub fn tail(text: &str) -> String {
 
 /// Run one shell command with stdout and stderr interleaved; kill its whole process group on timeout.
 pub fn run_shell(cmd: &str, timeout: Duration) -> (i64, String) {
-    shell(cmd, None, timeout)
+    shell(cmd, None, timeout, false)
 }
 
 /// `run_shell` in `dir` with exactly `env` (nothing inherited).
@@ -25,13 +25,25 @@ pub fn run_shell_in(
     env: &[(String, String)],
     timeout: Duration,
 ) -> (i64, String) {
-    shell(cmd, Some((dir, env)), timeout)
+    shell(cmd, Some((dir, env)), timeout, false)
+}
+
+/// `run_shell_in`, then SIGKILL whatever the command left in its process group, so nothing it
+/// started can still write once it has returned (design §9.6).
+pub fn run_shell_reaped(
+    cmd: &str,
+    dir: &std::path::Path,
+    env: &[(String, String)],
+    timeout: Duration,
+) -> (i64, String) {
+    shell(cmd, Some((dir, env)), timeout, true)
 }
 
 fn shell(
     cmd: &str,
     within: Option<(&std::path::Path, &[(String, String)])>,
     timeout: Duration,
+    reap: bool,
 ) -> (i64, String) {
     let mut command = Command::new("sh");
     command
@@ -74,6 +86,12 @@ fn shell(
             Err(_) => break -1,
         }
     };
+    if reap && !timed_out {
+        let _ = Command::new("kill")
+            .args(["-9", &format!("-{}", child.id())])
+            .stderr(Stdio::null())
+            .status();
+    }
     let mut out = String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();
     if timed_out {
         out.push_str(&format!("\n[wg: timed out after {}s]", timeout.as_secs()));
@@ -93,5 +111,21 @@ mod tests {
         assert!(t.starts_with("l11\n") && t.ends_with("l50"));
         assert_eq!(tail("one"), "one");
         assert_eq!(tail(""), "");
+    }
+
+    #[test]
+    fn a_reaped_command_leaves_nothing_running_in_its_group() {
+        let d = std::env::temp_dir().join(format!("wg-reap-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let env = [("PATH".to_string(), "/usr/bin:/bin".to_string())];
+        let (code, _) = run_shell_reaped(
+            "(sleep 1; echo late > late.txt) & echo started",
+            &d,
+            &env,
+            Duration::from_secs(10),
+        );
+        assert_eq!(code, 0);
+        std::thread::sleep(Duration::from_millis(1500));
+        assert!(!d.join("late.txt").exists());
     }
 }

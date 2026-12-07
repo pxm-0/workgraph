@@ -46,7 +46,7 @@ pub fn finalize_at(
     std::env::set_current_dir(repo).map_err(|e| format!("cannot enter {}: {e}", repo.display()))?;
     let run_dir = super::run::run_dir_for(dirs, run)?;
     let key = tokens_store::key(&dirs.key())?;
-    let (meta, checks, review, _) = tokens_store::load(&run_dir.join("tokens.jsonl"), &key)?;
+    let (meta, checks, review, _, _) = tokens_store::load(&run_dir.join("tokens.jsonl"), &key)?;
     if meta.repo != repo.to_string_lossy() {
         return refuse(format!("run {run} belongs to {}", meta.repo));
     }

@@ -256,6 +256,9 @@ mod tests {
         let mut low_esc = reading(json!([ok_unit.clone()]));
         low_esc["escalations"] =
             json!([{ "id": "Q-1", "severity": "low", "question": "q", "recommendation": "r" }]);
+        let mut kernel_id = reading(json!([ok_unit.clone()]));
+        kernel_id["escalations"] = json!([{ "id": "runtime-9", "severity": "high",
+            "question": "Drop the legacy export?", "recommendation": "drop it" }]);
         let six: Vec<Value> = (0..6)
             .map(|i| {
                 unit(
@@ -271,6 +274,7 @@ mod tests {
             (bad_branch, "must be work/<slug>"),
             (bad_check, "check name"),
             (low_esc, "must be high or critical"),
+            (kernel_id, "reserved for the kernel"),
             (reading(json!(six)), "at most 5"),
             (
                 reading(json!([ok_unit.clone(), ok_unit.clone()])),

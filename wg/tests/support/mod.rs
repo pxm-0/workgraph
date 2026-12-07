@@ -17,6 +17,8 @@ use wg::ports::{CheckExec, Haruspex, Ports, Proc, RawOutput, Repo, Sandbox, Spaw
 use wg::sandbox::job::{Cleanup, JobResult, Step as JobStep, StepResult};
 use wg::state_dirs::Dirs;
 use wg_factory::api::Decision;
+pub mod evidence;
+pub use evidence::{EvidenceSpec, Harness, EVIDENCE};
 
 pub const CLI: &str = "/opt/haruspex/scripts/haruspex.py";
 pub const B_FAIL: &str = "FAIL src/b.js:3 expected 302, got 200";
@@ -96,6 +98,8 @@ pub struct Opts {
     pub overlay: Option<PathBuf>,
     /// What `gate ready-to-release . --json` reports.
     pub release_blockers: Vec<&'static str>,
+    /// A `verify` evidence check in the QA set, with a harness in the repo (design §9.6).
+    pub evidence: Option<EvidenceSpec>,
 }
 
 /// A fake sim sandbox: ready, or unavailable for a reason; the agent can die at a label.
@@ -206,6 +210,7 @@ impl Default for Opts {
             qa_checks: vec![],
             overlay: None,
             release_blockers: vec!["Human approval for ready_to_release is pending."],
+            evidence: None,
         }
     }
 }
@@ -292,6 +297,7 @@ impl Proc for FakeProc {
 }
 
 pub struct FakeChecks {
+    pub harness: Option<Harness>,
     pub checker: Checker,
     pub seen: Mutex<HashMap<(String, String), u32>>,
     pub last: Arc<Mutex<String>>,
@@ -312,6 +318,17 @@ impl CheckExec for FakeChecks {
             None => (0, "ok".into()),
         })
     }
+
+    fn run_evidence(
+        &self,
+        label: &str,
+        cmd: &str,
+        cleanup: &str,
+        t: Duration,
+        dir: &Path,
+    ) -> Result<wg::ports::EvidenceRun, String> {
+        evidence::run(self, label, cmd, cleanup, t, dir)
+    }
 }
 
 pub struct FakeRepo {
@@ -319,6 +336,7 @@ pub struct FakeRepo {
     pub last: Arc<Mutex<String>>,
     pub changed: HashMap<&'static str, Vec<&'static str>>,
     pub diffs: HashMap<&'static str, &'static str>,
+    pub evidence: Option<EvidenceSpec>,
 }
 
 impl Repo for FakeRepo {
@@ -340,6 +358,15 @@ impl Repo for FakeRepo {
             .get(l.as_str())
             .map(|d| d.to_string())
             .unwrap_or_default())
+    }
+    fn base(&self, upstream: Option<&str>) -> Result<String, String> {
+        Ok(format!("base-of-{}", upstream.unwrap_or("HEAD")))
+    }
+    fn harness_diff(&self, _base: &str) -> Result<String, String> {
+        Ok(self.evidence.as_ref().map_or("", |e| e.harness_diff).into())
+    }
+    fn base_features(&self, _base: &str) -> Result<Vec<String>, String> {
+        Ok(evidence::base_ids(self.evidence.as_ref()))
     }
 }
 
@@ -475,7 +502,9 @@ pub fn config_qa(
     max_calls: u32,
     extra: &str,
 ) -> Config {
-    let repo = "[[repo]]\nname = \"o/r\"\npath = \"/x\"\n";
+    let evidence = qa.iter().any(|(_, c)| *c == EVIDENCE);
+    let plain = "[[repo]]\nname = \"o/r\"\npath = \"/x\"\n";
+    let repo = if evidence { evidence::REPO } else { plain };
     let qa_line = format!(
         "qa_checks = [{}]\n",
         qa.iter()
@@ -492,6 +521,10 @@ pub fn config_qa(
     let mut text = format!("{extra}\n[limits]\nmax_calls_per_task = {max_calls}\n");
     if approve {
         for (n, c) in &checks {
+            if *c == EVIDENCE {
+                text.push_str(&evidence::check(n));
+                continue;
+            }
             text.push_str(&format!(
                 "[[check]]\nrepo = \"o/r\"\nname = \"{n}\"\nproject = \"{c}\"\nfactory = \"{c}\"\n"
             ));
@@ -516,9 +549,10 @@ pub fn run_with(o: Opts, step: Step) -> Out {
     ] {
         std::fs::create_dir_all(&d).unwrap();
     }
+    let qa_checks = evidence::plant(&repo, o.evidence.as_ref(), &o.qa_checks);
     let cfg = config_qa(
         &o.checks,
-        &o.qa_checks,
+        &qa_checks,
         o.approve_checks,
         o.max_calls,
         &o.config_extra,
@@ -581,6 +615,7 @@ pub fn run_with(o: Opts, step: Step) -> Out {
     };
     let last = Arc::new(Mutex::new(String::new()));
     let checks = FakeChecks {
+        harness: o.evidence.as_ref().map(|e| e.run.clone()),
         checker: o.checker.clone(),
         seen: Mutex::new(HashMap::new()),
         last: last.clone(),
@@ -603,6 +638,7 @@ pub fn run_with(o: Opts, step: Step) -> Out {
         last,
         changed: o.changed.clone(),
         diffs: o.diffs.clone(),
+        evidence: o.evidence.clone(),
     };
     let hx = o.hx.clone().unwrap_or_else(|| {
         let h = fake_hx(&o.units, &o.checks);

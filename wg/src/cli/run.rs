@@ -224,6 +224,7 @@ pub fn persist(ctx: &RunCtx, dirs: &Dirs, ran: &driver::Ran) -> Result<(), Strin
         &k.checks,
         k.review_pass.as_ref(),
         &k.sandbox_runs,
+        &k.runtime,
     )
 }
 

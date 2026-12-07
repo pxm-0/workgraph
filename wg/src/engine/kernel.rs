@@ -5,7 +5,7 @@
 use super::RunCtx;
 use crate::haruspex::contract::{self, Contract};
 use crate::haruspex::tamper;
-use crate::tokens::{CheckResult, ReviewPass, SandboxRun};
+use crate::tokens::{CheckResult, ReviewPass, RuntimeEvidence, SandboxRun};
 use serde_json::Value;
 use wg_factory::api::{Escalation, Reading, Severity};
 use wg_factory::engine::read::dirty_escalation;
@@ -53,6 +53,23 @@ pub struct Kernel {
     pub qa: Vec<String>,
     /// The release plan writer's `ready`, as the kernel parsed it.
     pub release_plan_ready: Option<bool>,
+    /// The chain's evidence checks (design §9.6): they also run at baseline, and publish needs
+    /// their `RuntimeEvidence`. Empty once the owner dropped runtime evidence for the task.
+    pub evidence: Vec<String>,
+    /// Evidence checks the owner exempted this task from ("drop runtime evidence"): never run.
+    pub evidence_dropped: Vec<String>,
+    /// The commit this run's worktree started from; the harness diff is taken against it.
+    pub runtime_base: Option<String>,
+    /// Per evidence check, the features already failing at baseline: left out, never blamed.
+    pub runtime_left_out: std::collections::BTreeMap<String, Vec<String>>,
+    pub runtime: Vec<RuntimeEvidence>,
+    /// Escalations an evidence run raised (exit 75, broken at baseline, a harness change).
+    pub runtime_escalations: Vec<Escalation>,
+}
+
+/// The escalation that holds a task's harness change for the owner; its id names the diff.
+pub fn harness_escalation_id(sha256: &str) -> String {
+    format!("HARNESS-{}", &sha256[..12.min(sha256.len())])
 }
 
 fn esc(id: &str, question: String, recommendation: &str) -> Escalation {
@@ -212,10 +229,12 @@ impl Kernel {
         else {
             return Some("this repo has no [repo.sandbox]".into());
         };
-        // The QA check set runs there too once the task is tainted.
+        // The QA check set runs there too once the task is tainted. Evidence checks never do
+        // (they wait for job protocol 2, design §9.6): the driver asks the owner about those.
         self.required
             .iter()
             .chain(&super::command_check::qa_set(ctx))
+            .filter(|n| !self.evidence_dropped.contains(n) && !self.evidence.contains(n))
             .find(|n| !sb.checks.contains_key(*n))
             .map(|n| format!("[repo.sandbox] has no command for check {n}"))
     }
@@ -268,6 +287,7 @@ impl Kernel {
             out.push(dirty_escalation(&overlap));
         }
         out.extend(self.kernel_only());
+        out.extend(self.runtime_escalations.iter().cloned());
         let mut seen = Vec::new();
         out.retain(|e| {
             let fresh = !seen.contains(&e.id);
@@ -350,7 +370,46 @@ impl Kernel {
 
     /// The latest results pass for every QA check at `tree` (none when the chain has no QA set).
     pub fn qa_verified_at(&self, tree: &str) -> bool {
-        self.passed_at(&self.qa, tree)
+        self.passed_at(&self.qa, tree) && self.evidence.iter().all(|n| self.evidence_at(n, tree))
+    }
+
+    /// The latest `RuntimeEvidence` of `check` passed at `tree`, and any harness change it carries
+    /// has the owner's decision (design §9.6).
+    pub fn evidence_at(&self, check: &str, tree: &str) -> bool {
+        self.runtime
+            .iter()
+            .rev()
+            .find(|r| r.check() == check)
+            .is_some_and(|r| {
+                r.passed()
+                    && r.tree() == tree
+                    && r.harness_change()
+                        .is_none_or(|sha| self.decided.contains(&harness_escalation_id(sha)))
+            })
+    }
+
+    /// The next owner question about runtime verification: `RUNTIME-<n>`, numbered after the
+    /// ones already answered, so "rerun" can be asked again.
+    pub fn runtime_escalation(&self, check: &str, why: &str) -> Escalation {
+        let n = 1 + self
+            .decided
+            .iter()
+            .filter(|d| d.starts_with("RUNTIME-"))
+            .count();
+        Escalation {
+            options: vec![
+                "rerun".into(),
+                "drop runtime evidence for this task".into(),
+            ],
+            ..esc(
+                &format!("RUNTIME-{n}"),
+                format!(
+                    "Runtime verification ({check}) could not produce evidence: {}. Answer `rerun` once it is fixed, or `drop runtime evidence for this task`.",
+                    crate::ids::one_line(why, 600)
+                ),
+                "Fix the environment, then rerun. A harness fix on the default branch does not reach this task: its kept worktree keeps the old fork point",
+            )
+        }
     }
 
     /// A QA check that is not a required check has run in this task.
