@@ -135,6 +135,16 @@ impl Repo for CassetteRepo {
     fn diff(&self, _files: &[String]) -> Result<String, String> {
         Ok(String::new())
     }
+    // The self lane's replays carry no evidence checks, so no base pin is ever taken.
+    fn base(&self, _upstream: Option<&str>) -> Result<String, String> {
+        Err("a replay has no runtime-evidence base".into())
+    }
+    fn harness_diff(&self, _base: &str) -> Result<String, String> {
+        Err("a replay has no runtime-verification harness".into())
+    }
+    fn base_features(&self, _base: &str) -> Result<Vec<String>, String> {
+        Err("a replay has no runtime-verification harness".into())
+    }
 }
 
 struct CassetteHx {

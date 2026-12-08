@@ -122,3 +122,11 @@ path = "tests/self_update.rs"
 [[test]]
 name = "eval_arm"
 path = "tests/eval_arm.rs"
+
+[[test]]
+name = "runtime_verify"
+path = "tests/runtime_verify.rs"
+
+[[test]]
+name = "runtime_flow"
+path = "tests/runtime_flow.rs"

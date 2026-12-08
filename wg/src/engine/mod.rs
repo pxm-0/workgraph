@@ -3,6 +3,7 @@
 pub mod command_check;
 pub mod convert;
 pub mod driver;
+pub mod evidence;
 pub mod kernel;
 pub mod publish;
 pub mod qa_proof;

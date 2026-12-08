@@ -53,6 +53,9 @@ pub fn approved(ctx: &RunCtx, k: &Kernel, with_qa: bool) -> Vec<(String, String)
         .iter()
         .chain(qa.iter())
         .filter_map(|n| ctx.cfg.check(&ctx.repo_name, n))
+        // §9.6: run without the kernel's evidence dir, an evidence check fails the same way every
+        // time, so no agent may call it and no repro may be rerun as it.
+        .filter(|e| !e.evidence)
         .map(|e| (e.project.clone(), e.factory.clone()))
         .collect()
 }
@@ -202,7 +205,8 @@ pub fn checks(
         )));
     }
     if label == "check:baseline" {
-        return Ok(k.required.clone());
+        // Evidence checks run at baseline too, so features already failing are left out (§9.6).
+        return Ok(k.required.iter().chain(&k.evidence).cloned().collect());
     }
     if !k.baseline_done {
         return Err(refuse("the baseline must run first"));
@@ -210,7 +214,7 @@ pub fn checks(
     let started = if k.qa_started() { &k.qa[..] } else { &[] };
     let mut out = k.gate.clone();
     for n in names.iter().chain(started) {
-        if qa.contains(n) && !out.contains(n) {
+        if qa.contains(n) && !out.contains(n) && !k.evidence_dropped.contains(n) {
             out.push(n.clone());
         }
     }

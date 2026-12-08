@@ -322,10 +322,15 @@ pub fn changed_since(dir: &Path, base: &str) -> Result<Vec<String>, String> {
 /// The diff of `files` against HEAD, with untracked ones as all-added text (at most 1 MB each), for
 /// the risk classifier's content rules (design §8.2).
 pub fn diff_with_new(dir: &Path, files: &[String]) -> Result<String, String> {
+    diff_from(dir, "HEAD", files)
+}
+
+/// `diff_with_new` against `rev` instead of HEAD.
+pub fn diff_from(dir: &Path, rev: &str, files: &[String]) -> Result<String, String> {
     if files.is_empty() {
         return Ok(String::new());
     }
-    let mut args = vec!["diff", "--no-color", "HEAD", "--"];
+    let mut args = vec!["diff", "--no-color", rev, "--"];
     args.extend(files.iter().map(String::as_str));
     let mut out = git(dir, &args, &[])?;
     let mut ls = vec!["ls-files", "-o", "--exclude-standard", "-z", "--"];
@@ -339,6 +344,39 @@ pub fn diff_with_new(dir: &Path, files: &[String]) -> Result<String, String> {
             out.push_str(l);
             out.push('\n');
         }
+    }
+    Ok(out)
+}
+
+/// What a harness pin hashes (design §9.6): `git diff --binary` of `path` from `rev`, then each
+/// untracked file under it with its mode and the sha256 of its raw bytes. Empty when unchanged.
+pub fn pin_diff(dir: &Path, rev: &str, path: &str) -> Result<String, String> {
+    let mut out = git(
+        dir,
+        &["diff", "--binary", "--no-color", rev, "--", path],
+        &[],
+    )?;
+    let ls = git(
+        dir,
+        &["ls-files", "-o", "--exclude-standard", "-z", "--", path],
+        &[],
+    )?;
+    for f in ls.split('\0').filter(|p| !p.is_empty()) {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(f);
+        let meta = std::fs::symlink_metadata(&p).map_err(|e| format!("cannot stat {f}: {e}"))?;
+        let mode = meta.permissions().mode();
+        // A symlink is pinned by its target, never by what it points at.
+        let body = if meta.file_type().is_symlink() {
+            std::fs::read_link(&p).map(|t| t.as_os_str().as_encoded_bytes().to_vec())
+        } else {
+            std::fs::read(&p)
+        }
+        .map_err(|e| format!("cannot read {f}: {e}"))?;
+        out.push_str(&format!(
+            "\nuntracked {f} mode {mode:o} sha256 {:x}",
+            Sha256::digest(&body)
+        ));
     }
     Ok(out)
 }
@@ -410,6 +448,31 @@ mod tests {
             .status()
             .unwrap();
         assert!(ok.success(), "{script}");
+    }
+
+    #[test]
+    fn the_harness_pin_sees_raw_bytes_and_modes_of_untracked_files() {
+        let d = std::env::temp_dir().join(format!("wg-git-pin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join("h")).unwrap();
+        sh(
+            &d,
+            "git init -q && git -c user.name=t -c user.email=t@t commit -q --allow-empty -m 0",
+        );
+        assert_eq!(pin_diff(&d, "HEAD", "h").unwrap(), "");
+        // Two files lossy UTF-8 would render alike must pin apart.
+        std::fs::write(d.join("h/run"), [0xff, b'a']).unwrap();
+        let one = pin_diff(&d, "HEAD", "h").unwrap();
+        std::fs::write(d.join("h/run"), [0xfe, b'a']).unwrap();
+        let two = pin_diff(&d, "HEAD", "h").unwrap();
+        assert_ne!(one, two);
+        sh(&d, "chmod +x h/run");
+        assert_ne!(
+            pin_diff(&d, "HEAD", "h").unwrap(),
+            two,
+            "a mode change shows"
+        );
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]

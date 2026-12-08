@@ -2,7 +2,7 @@
 //! with the 0600 key `~/.workgraph/key`. Reloaded only by `finalize_run`, which re-checks the tree.
 
 use crate::haruspex::contract::Contract;
-use crate::tokens::{CheckResult, ReviewPass, SandboxRun};
+use crate::tokens::{CheckResult, ReviewPass, RuntimeEvidence, SandboxRun};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,12 @@ pub struct RunMeta {
     /// Risky units and why, for the PR, the summary and the labels.
     #[serde(default)]
     pub risky: Vec<(String, String)>,
+    /// Evidence checks finalize needs a passing `RuntimeEvidence` for at the tree (design §9.6).
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// Evidence checks the owner dropped: finalize goes on without them and says so.
+    #[serde(default)]
+    pub evidence_dropped: Vec<String>,
 }
 
 pub fn random_hex(bytes: usize) -> Result<String, String> {
@@ -101,6 +107,7 @@ pub fn save(
     checks: &[CheckResult],
     review: Option<&ReviewPass>,
     sandbox: &[SandboxRun],
+    runtime: &[RuntimeEvidence],
 ) -> Result<(), String> {
     let mut lines = vec![line(key, json!({ "kind": "meta", "meta": meta }))];
     for c in checks {
@@ -115,6 +122,12 @@ pub fn save(
             key,
             json!({ "kind": "sandbox", "job": r.job(), "nonce": r.nonce(), "label": r.label(), "tree": r.tree(),
                     "image": r.image(), "steps": r.steps(), "clean": r.clean() }),
+        ));
+    }
+    for r in runtime {
+        lines.push(line(
+            key,
+            json!({ "kind": "runtime", "token": r.to_json() }),
         ));
     }
     if let Some(r) = review {
@@ -134,6 +147,7 @@ pub type Loaded = (
     Vec<CheckResult>,
     Option<ReviewPass>,
     Vec<SandboxRun>,
+    Vec<RuntimeEvidence>,
 );
 
 /// Every line's MAC must verify, or nothing loads.
@@ -144,6 +158,7 @@ pub fn load(path: &Path, key: &[u8]) -> Result<Loaded, String> {
     let mut checks = Vec::new();
     let mut review = None;
     let mut sandbox = Vec::new();
+    let mut runtime = Vec::new();
     let s = |v: &Value| v.as_str().unwrap_or("").to_string();
     for l in text.lines() {
         let outer: Value =
@@ -188,6 +203,7 @@ pub fn load(path: &Path, key: &[u8]) -> Result<Loaded, String> {
                     v["clean"] == true,
                 ))
             }
+            Some("runtime") => runtime.push(RuntimeEvidence::restore(&v["token"])?),
             Some("review") => {
                 review = Some(ReviewPass::new(
                     &s(&v["task"]),
@@ -203,6 +219,7 @@ pub fn load(path: &Path, key: &[u8]) -> Result<Loaded, String> {
         checks,
         review,
         sandbox,
+        runtime,
     ))
 }
 
@@ -253,6 +270,31 @@ mod tests {
             error: None,
         };
         let sb = SandboxRun::new(&job, "check:L2", "tree1", "img@sha256:x");
+        let ev = crate::runtime_verify::Evidence {
+            tree: "tree1".into(),
+            harness_exit: 1,
+            passed: false,
+            features: vec![crate::runtime_verify::FeatureEvidence {
+                id: "add".into(),
+                passed: false,
+                artifacts: vec![],
+            }],
+        };
+        let rt = crate::tokens::RuntimeEvidence::new(
+            "verify",
+            "check:qa",
+            &ev,
+            crate::tokens::RuntimePin {
+                base: "b0",
+                left_out: vec!["add".into()],
+                removed: vec![],
+                harness_change: None,
+            },
+        );
+        assert!(
+            rt.passed(),
+            "a feature left out at baseline does not fail the run"
+        );
         let p = dir.join("tokens.jsonl");
         save(
             &p,
@@ -261,12 +303,13 @@ mod tests {
             &[c.clone(), sc.clone()],
             Some(&r),
             std::slice::from_ref(&sb),
+            std::slice::from_ref(&rt),
         )
         .unwrap();
-        let (m2, cs, rv, sbs) = load(&p, &k).unwrap();
+        let (m2, cs, rv, sbs, rts) = load(&p, &k).unwrap();
         assert_eq!(
-            (m2, cs, rv, sbs),
-            (meta, vec![c, sc.clone()], Some(r), vec![sb])
+            (m2, cs, rv, sbs, rts),
+            (meta, vec![c, sc.clone()], Some(r), vec![sb], vec![rt])
         );
         assert_eq!(sc.target(), crate::tokens::Target::SimSandbox);
         let text = std::fs::read_to_string(&p)

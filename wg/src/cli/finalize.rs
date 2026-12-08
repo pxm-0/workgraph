@@ -5,12 +5,13 @@
 use super::args::{not_an_agent, parse};
 use crate::haruspex::cli::PinnedHaruspex;
 use crate::haruspex::finalize::{finalize_run, RunFinalize};
-use crate::haruspex::{contract, tamper};
+use crate::haruspex::{contract, runtime_evidence, tamper};
 use crate::ports::Haruspex;
 use crate::state_dirs::Dirs;
 use crate::tokens::HumanApproval;
 use crate::{git, tokens_store};
 use serde_json::{json, Value};
+use std::path::Path;
 
 fn refuse(why: impl Into<String>) -> Result<Value, String> {
     Err(format!("finalize refused: {}", why.into()))
@@ -46,7 +47,8 @@ pub fn finalize_at(
     std::env::set_current_dir(repo).map_err(|e| format!("cannot enter {}: {e}", repo.display()))?;
     let run_dir = super::run::run_dir_for(dirs, run)?;
     let key = tokens_store::key(&dirs.key())?;
-    let (meta, checks, review, _) = tokens_store::load(&run_dir.join("tokens.jsonl"), &key)?;
+    let (meta, checks, review, _, runtime) =
+        tokens_store::load(&run_dir.join("tokens.jsonl"), &key)?;
     if meta.repo != repo.to_string_lossy() {
         return refuse(format!("run {run} belongs to {}", meta.repo));
     }
@@ -85,6 +87,19 @@ pub fn finalize_at(
             meta.open_escalations.join(", ")
         ));
     }
+    // Runtime evidence (design §9.6): every evidence check passed at this tree, its stored bytes
+    // unchanged; read now, so a miss refuses before any approval is recorded.
+    let runtime = match runtime_evidence::collect(&run_dir, &meta, &checks, &runtime, &tree) {
+        Ok(r) => r,
+        Err(why) => return refuse(why),
+    };
+    // A killed attempt may have left it staged, and `git commit` takes the whole index.
+    if let Some(Err(why)) = runtime
+        .as_ref()
+        .map(|rt| rt.check_dest(repo).and_then(|()| rt.unstage(repo)))
+    {
+        return refuse(why);
+    }
     if let Some(v) = tamper::violation(&meta.approvals, &hx.approvals()?) {
         return refuse(format!("incident: {v}"));
     }
@@ -107,6 +122,12 @@ pub fn finalize_at(
     let staged: Vec<String> = git::dirty_in(repo)?
         .into_iter()
         .filter(|p| !meta.exclude.contains(p))
+        // Runtime evidence goes only in the evidence commit, never one a failed attempt left.
+        .filter(|p| {
+            !runtime
+                .as_ref()
+                .is_some_and(|rt| Path::new(p).starts_with(&rt.dir))
+        })
         .collect();
     let (pins, verify_project) = if meta.tainted {
         match sandbox_pins(cfg, repo, &meta) {
@@ -125,6 +146,7 @@ pub fn finalize_at(
             staged,
             pins: &pins,
             verify_project,
+            runtime: runtime.as_ref(),
         },
     );
     out["runId"] = json!(run);

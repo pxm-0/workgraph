@@ -120,6 +120,8 @@ pub struct RunFinalize<'a> {
     /// A tainted task's `project.json` for the verify step alone (its checks pointed at the
     /// sandbox); the original is put back right after, pass or fail, so nothing commits it.
     pub verify_project: Option<String>,
+    /// The runtime evidence to commit with Haruspex's (design §9.6); `None` without evidence checks.
+    pub runtime: Option<&'a super::runtime_evidence::RuntimeFiles>,
 }
 
 const PROJECT: &str = ".haruspex/project.json";
@@ -129,6 +131,17 @@ const STATE: &str = ".haruspex/state.json";
 fn write_project(steps: &mut Vec<Value>, name: &str, text: &str) -> bool {
     let result = fs::write(PROJECT, text).map_err(|e| format!("cannot write {PROJECT}: {e}"));
     steps.push(json!({ "step": name, "ok": result.is_ok(), "outputTail": result.err().unwrap_or_default() }));
+    steps.last().is_some_and(|s| s["ok"] == true)
+}
+
+/// Writes and stages the runtime evidence for the evidence commit; nothing to do without it.
+fn write_runtime(
+    steps: &mut Vec<Value>,
+    rt: Option<&super::runtime_evidence::RuntimeFiles>,
+) -> bool {
+    let Some(rt) = rt else { return true };
+    let result = rt.stage(std::path::Path::new("."));
+    steps.push(json!({ "step": "write runtime evidence", "ok": result.is_ok(), "outputTail": result.err().unwrap_or_default() }));
     steps.last().is_some_and(|s| s["ok"] == true)
 }
 
@@ -220,6 +233,7 @@ pub fn finalize_run(approval: &crate::tokens::HumanApproval, f: &RunFinalize) ->
             "python3",
             &[cli, "gate", "verification", ".", "--record"],
         )
+        && write_runtime(&mut s, f.runtime)
         && step(&mut s, "stage evidence", "git", &["add", "--", ".haruspex"])
         && step(
             &mut s,
@@ -241,6 +255,13 @@ pub fn finalize_run(approval: &crate::tokens::HumanApproval, f: &RunFinalize) ->
         };
         s.push(json!({ "step": "restore state.json", "ok": undone.is_ok(),
                        "outputTail": undone.err().map(|e| format!("cannot restore {STATE}: {e}")).unwrap_or_default() }));
+        if let Some(rt) = f.runtime {
+            let undone = rt.unstage(std::path::Path::new("."));
+            s.push(
+                json!({ "step": "unstage runtime evidence", "ok": undone.is_ok(),
+                           "outputTail": undone.err().unwrap_or_default() }),
+            );
+        }
     }
     json!({ "passed": passed, "blockedAt": blocked_at, "staged": f.staged, "steps": s })
 }

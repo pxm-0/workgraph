@@ -109,6 +109,7 @@ pub fn run_task(ctx: &RunCtx, start: Start, step: Step) -> Result<Ran, String> {
             .collect(),
         ..Kernel::default()
     };
+    super::evidence::setup(ctx, &start.decisions, &mut k)?;
     // The release line has no Reading: the contract it may not weaken is the task as merged.
     if start.chain.dev.is_none() {
         if let Some(t) = &start.resume_task {
@@ -383,6 +384,13 @@ impl Loop<'_> {
             self.queue
                 .push_back(Event::RiskUpdated(self.k.risk_view(self.ctx)));
         }
+        let (names, evidence): (Vec<String>, Vec<String>) = names
+            .into_iter()
+            .partition(|n| !self.k.evidence.contains(n));
+        if let Some(name) = evidence.first().filter(|_| self.k.tainted) {
+            let why = "this task is tainted, and runtime evidence in the sandbox needs job protocol 2 (design §9.6)";
+            return Ok(Some(self.runtime_ask(name, why)?));
+        }
         match crate::checks::run(self.ctx, label, &names, self.k.tainted) {
             Err(why) if why.starts_with("sandbox unavailable") => {
                 self.ctx
@@ -399,8 +407,23 @@ impl Loop<'_> {
                     why,
                 });
             }
-            Ok((results, changed, evidence)) => {
-                self.k.sandbox_runs.extend(evidence);
+            Ok((mut results, changed, sandbox)) => {
+                self.k.sandbox_runs.extend(sandbox);
+                match self.evidence(label, &evidence) {
+                    Ok(Err(end)) => return Ok(Some(end)),
+                    Ok(Ok(more)) => results.extend(more),
+                    // The runner itself failed: like a check that cannot start, never a pass.
+                    Err(why) => {
+                        self.ctx
+                            .journal
+                            .append("error", json!({ "label": label, "error": why }))?;
+                        self.queue.push_back(Event::ChecksUnavailable {
+                            label: label.into(),
+                            why,
+                        });
+                        return Ok(None);
+                    }
+                }
                 if label == "check:baseline" {
                     self.k.record_baseline(&results);
                     if self.k.gate.is_empty() {
@@ -425,6 +448,86 @@ impl Loop<'_> {
             }
         }
         Ok(None)
+    }
+
+    /// Runs the evidence checks of one check command. At baseline they only record the features
+    /// already failing; later their results join the others. `Err(end)` when the owner must decide.
+    fn evidence(
+        &mut self,
+        label: &str,
+        names: &[String],
+    ) -> Result<Result<Vec<crate::tokens::CheckResult>, End>, String> {
+        use super::evidence::{self, Outcome};
+        let baseline = label == "check:baseline";
+        let mut out = Vec::new();
+        for name in names {
+            let broken = if self.k.baseline_floor.is_some() {
+                "runtime verification is broken at this task's baseline tree"
+            } else {
+                "runtime verification is broken on main"
+            };
+            let (result, token, failed) = match evidence::run(self.ctx, &self.k, label, name)? {
+                Outcome::HarnessChanged(e) => {
+                    self.ctx.journal.append("escalation", json!({ "id": e.id, "why": "the task changed the runtime-verification harness" }))?;
+                    self.k.runtime_escalations.push(e.clone());
+                    return Ok(Err(End::NeedsDecision(vec![e])));
+                }
+                Outcome::Unavailable(why) if baseline => {
+                    return Ok(Err(self.runtime_ask(name, &format!("{broken}: {why}"))?))
+                }
+                Outcome::Unavailable(why) => return Ok(Err(self.runtime_ask(name, &why)?)),
+                Outcome::Ran {
+                    result,
+                    evidence,
+                    failed,
+                } => (result, evidence, failed),
+            };
+            if !baseline {
+                self.k.runtime.extend(token);
+                out.push(result);
+                continue;
+            }
+            let Some(token) = token else {
+                let why = result
+                    .output_tail()
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                return Ok(Err(self.runtime_ask(name, &format!("{broken}: {why}"))?));
+            };
+            if failed.len() == token.features().len() {
+                let why = format!("{broken}: every mapped feature failed");
+                return Ok(Err(self.runtime_ask(name, &why)?));
+            }
+            // On a rerun, only features that also failed at this check's first finished baseline;
+            // a check whose baseline never finished before takes this one as its first.
+            let floor = self
+                .k
+                .baseline_floor
+                .as_ref()
+                .filter(|fl| fl.contains(&format!("{name}/")));
+            let left: Vec<String> = failed
+                .into_iter()
+                .filter(|f| floor.is_none_or(|fl| fl.contains(&format!("{name}/{f}"))))
+                .collect();
+            self.ctx.journal.append(
+                "runtime_baseline",
+                json!({ "check": name, "left_out": left }),
+            )?;
+            self.k.runtime_left_out.insert(name.clone(), left);
+        }
+        Ok(Ok(out))
+    }
+
+    fn runtime_ask(&mut self, check: &str, why: &str) -> Result<End, String> {
+        let e = self.k.runtime_escalation(check, why);
+        self.ctx.journal.append(
+            "parked",
+            json!({ "check": check, "reason": why, "escalation": e.id }),
+        )?;
+        self.k.runtime_escalations.push(e.clone());
+        Ok(End::NeedsDecision(vec![e]))
     }
 
     /// Validates a batch, runs the valid calls in parallel, and feeds the answers in issue order.

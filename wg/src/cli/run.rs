@@ -215,6 +215,8 @@ pub fn persist(ctx: &RunCtx, dirs: &Dirs, ran: &driver::Ran) -> Result<(), Strin
         decided: k.decided.clone(),
         tainted: k.tainted,
         risky: k.risky.clone(),
+        evidence: k.evidence.clone(),
+        evidence_dropped: k.evidence_dropped.clone(),
     };
     let key = tokens_store::key(&dirs.key())?;
     tokens_store::save(
@@ -224,6 +226,7 @@ pub fn persist(ctx: &RunCtx, dirs: &Dirs, ran: &driver::Ran) -> Result<(), Strin
         &k.checks,
         k.review_pass.as_ref(),
         &k.sandbox_runs,
+        &k.runtime,
     )
 }
 
