@@ -4,4 +4,5 @@ pub mod cli;
 pub mod contract;
 pub mod finalize;
 pub mod reverify;
+pub mod runtime_evidence;
 pub mod tamper;

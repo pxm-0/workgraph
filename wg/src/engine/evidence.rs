@@ -69,7 +69,7 @@ pub fn setup(ctx: &RunCtx, decisions: &[Decision], k: &mut Kernel) -> Result<(),
 }
 
 /// `check:qa#1` as one path component.
-fn component(label: &str) -> String {
+pub(crate) fn component(label: &str) -> String {
     label
         .chars()
         .map(|c| {

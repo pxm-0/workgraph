@@ -33,6 +33,12 @@ pub struct RunMeta {
     /// Risky units and why, for the PR, the summary and the labels.
     #[serde(default)]
     pub risky: Vec<(String, String)>,
+    /// Evidence checks finalize needs a passing `RuntimeEvidence` for at the tree (design §9.6).
+    #[serde(default)]
+    pub evidence: Vec<String>,
+    /// Evidence checks the owner dropped: finalize goes on without them and says so.
+    #[serde(default)]
+    pub evidence_dropped: Vec<String>,
 }
 
 pub fn random_hex(bytes: usize) -> Result<String, String> {

@@ -166,6 +166,15 @@ impl RuntimeEvidence {
             .map(|f| (f.id.as_str(), f.passed))
             .collect()
     }
+    /// `(path, sha256)` of every artifact the kernel validated, all features together.
+    pub fn artifacts(&self) -> Vec<(&str, &str)> {
+        self.0
+            .features
+            .iter()
+            .flat_map(|f| &f.artifacts)
+            .map(|(p, h)| (p.as_str(), h.as_str()))
+            .collect()
+    }
 }
 
 /// Where a check ran: the repo's dev stack on the Mac, or the sim sandbox (design §8.5 step 7).

@@ -72,6 +72,35 @@ pub fn harness_escalation_id(sha256: &str) -> String {
     format!("HARNESS-{}", &sha256[..12.min(sha256.len())])
 }
 
+/// The latest `RuntimeEvidence` of `check`, if it passed at `tree` and any harness change it
+/// carries has the owner's decision (design §9.6); otherwise why not. Publish and finalize share it.
+pub fn evidence_holds<'a>(
+    runtime: &'a [RuntimeEvidence],
+    decided: &[String],
+    check: &str,
+    tree: &str,
+) -> Result<&'a RuntimeEvidence, String> {
+    let r = runtime
+        .iter()
+        .rev()
+        .find(|r| r.check() == check)
+        .ok_or(format!("check {check} has no runtime evidence"))?;
+    if r.tree() != tree {
+        return Err(format!(
+            "the tree changed since runtime evidence {check} ran"
+        ));
+    }
+    if !r.passed() {
+        return Err(format!("runtime evidence {check} did not pass"));
+    }
+    match r.harness_change().map(harness_escalation_id) {
+        Some(id) if !decided.contains(&id) => {
+            Err(format!("the harness change {id} has no owner decision"))
+        }
+        _ => Ok(r),
+    }
+}
+
 fn esc(id: &str, question: String, recommendation: &str) -> Escalation {
     Escalation {
         id: id.into(),
@@ -376,16 +405,7 @@ impl Kernel {
     /// The latest `RuntimeEvidence` of `check` passed at `tree`, and any harness change it carries
     /// has the owner's decision (design §9.6).
     pub fn evidence_at(&self, check: &str, tree: &str) -> bool {
-        self.runtime
-            .iter()
-            .rev()
-            .find(|r| r.check() == check)
-            .is_some_and(|r| {
-                r.passed()
-                    && r.tree() == tree
-                    && r.harness_change()
-                        .is_none_or(|sha| self.decided.contains(&harness_escalation_id(sha)))
-            })
+        evidence_holds(&self.runtime, &self.decided, check, tree).is_ok()
     }
 
     /// The next owner question about runtime verification: `RUNTIME-<n>`, numbered after the

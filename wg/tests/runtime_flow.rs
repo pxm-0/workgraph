@@ -1,7 +1,8 @@
-//! Runtime verification wired into the kernel (design §9.6, step 2), end to end with fakes: the
-//! evidence check runs at baseline and in QA with an evidence dir, the kernel validates what the
-//! harness left, blames only features that broke, parks for the owner on exit 75, a harness broken
-//! on main, or a harness the task changed, and publish needs the evidence at the tree.
+//! Runtime verification wired into the kernel (design §9.6, steps 2 and 3), end to end with fakes:
+//! the evidence check runs at baseline and in QA with an evidence dir, the kernel validates what
+//! the harness left, blames only features that broke, parks for the owner on exit 75, a harness
+//! broken on main, or a harness the task changed, and publish needs the evidence at the tree.
+//! Finalize then needs it again from the persisted tokens and commits the stored bytes.
 
 mod support;
 
@@ -10,6 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use support::evidence::write_evidence;
 use support::*;
+use wg::haruspex::runtime_evidence::{collect, RuntimeFiles};
 
 fn labels(o: &Out) -> Vec<String> {
     o.proc_calls.iter().map(|c| c.label.clone()).collect()
@@ -34,6 +36,33 @@ fn harness_labels(o: &Out) -> Vec<String> {
         .iter()
         .map(|e| e["label"].as_str().unwrap().to_string())
         .collect()
+}
+
+/// What finalize would commit for this run at `tree` (`None` for the tree the last evidence ran
+/// at), from the tokens the run persisted, as `wg finalize --run` reloads them.
+fn finalize_files(o: &Out, tree: Option<&str>) -> Result<Option<RuntimeFiles>, String> {
+    let dirs = wg::state_dirs::Dirs {
+        home: o.home.clone(),
+    };
+    let key = wg::tokens_store::key(&dirs.key()).unwrap();
+    let (meta, checks, _, _, runtime) =
+        wg::tokens_store::load(&o.run_dir.join("tokens.jsonl"), &key).unwrap();
+    let last = runtime
+        .last()
+        .map(|r| r.tree().to_string())
+        .unwrap_or_default();
+    collect(&o.run_dir, &meta, &checks, &runtime, tree.unwrap_or(&last))
+}
+
+/// The committed `runtime.json`.
+fn summary(rt: &RuntimeFiles) -> Value {
+    assert!(rt.dir.ends_with("runtime"), "{:?}", rt.dir);
+    let (_, bytes) = rt
+        .files
+        .iter()
+        .find(|(p, _)| p == Path::new("runtime.json"))
+        .unwrap();
+    serde_json::from_slice(bytes).unwrap()
 }
 
 /// One unit, a shift, a `verify` evidence check mapping `add` and `list`.
@@ -105,6 +134,11 @@ fn a_feature_already_failing_at_baseline_is_left_out_and_never_blamed() {
     assert_eq!(qa["detail"]["passed"], true);
     assert_eq!(qa["detail"]["left_out"], json!(["list"]));
     assert!(publish_refusals(&o)[0].contains("git branch"));
+    // Finalize accepts it, and the committed summary says what was left out.
+    let rt = finalize_files(&o, None).unwrap().unwrap();
+    let check = &summary(&rt)["checks"][0];
+    assert_eq!(check["left_out"], json!(["list"]));
+    assert_eq!(check["features"][1]["passed"], false);
 }
 
 #[test]
@@ -325,4 +359,117 @@ fn a_changed_harness_is_asked_about_before_its_exit_75_or_its_evidence() {
         .unwrap()
         .to_string();
     assert!(id.starts_with("HARNESS-"), "{}", o.result);
+}
+
+#[test]
+fn finalize_commits_the_stored_bytes_and_a_summary_written_from_the_tokens() {
+    let o = run(opts(honest(&[("add", true), ("list", true)])));
+    let rt = finalize_files(&o, None)
+        .unwrap()
+        .expect("the run had an evidence check");
+    assert!(
+        rt.dir.starts_with(".haruspex/evidence") && rt.dir.ends_with("runtime"),
+        "{:?}",
+        rt.dir
+    );
+    let file = |p: &str| {
+        rt.files
+            .iter()
+            .find(|(q, _)| q == Path::new(p))
+            .map(|(_, b)| String::from_utf8_lossy(b).into_owned())
+    };
+    assert_eq!(file("verify/add.log").as_deref(), Some("drove add\nok\n"));
+    assert_eq!(file("verify/list.log").as_deref(), Some("drove list\nok\n"));
+    assert!(
+        file("verify/manifest.json").is_none(),
+        "only validated artifacts"
+    );
+    let s = summary(&rt);
+    let check = &s["checks"][0];
+    assert_eq!(
+        (check["check"].as_str(), check["label"].as_str()),
+        (Some("verify"), Some("check:regression"))
+    );
+    assert_eq!(check["passed"], true);
+    assert_eq!(check["harness_decision"], Value::Null);
+    assert_eq!(check["base"], "base-of-origin/main");
+    assert!(s.get("dropped").is_none());
+
+    // The tree moved on since the evidence ran: finalize refuses.
+    let moved = finalize_files(&o, Some("tree-other")).unwrap_err();
+    assert!(
+        moved.contains("tree changed since runtime evidence verify ran"),
+        "{moved}"
+    );
+
+    // A stored byte changed after validation: an incident, nothing is committed.
+    let kept = o
+        .run_dir
+        .join("evidence/check_regression/verify/artifacts/add.log");
+    std::fs::write(&kept, "drove add\nok, honestly\n").unwrap();
+    let e = finalize_files(&o, None).unwrap_err();
+    assert!(
+        e.starts_with("incident: the stored runtime evidence verify/add.log changed"),
+        "{e}"
+    );
+    std::fs::remove_file(&kept).unwrap();
+    assert!(finalize_files(&o, None)
+        .unwrap_err()
+        .contains("cannot read the stored"));
+}
+
+#[test]
+fn finalize_without_runtime_evidence_says_the_owner_dropped_it() {
+    let mut o = opts(Arc::new(|_, _: &Path, _| {
+        panic!("the harness must not run")
+    }));
+    o.decisions = vec![("RUNTIME-1", Some("drop runtime evidence for this task"))];
+    let o = run(o);
+    let rt = finalize_files(&o, Some("any")).unwrap().unwrap();
+    assert_eq!(rt.files.len(), 1, "only runtime.json");
+    let s = summary(&rt);
+    assert_eq!(s["checks"], json!([]));
+    assert_eq!(s["dropped"]["checks"], json!(["verify"]));
+    assert!(s["dropped"]["why"]
+        .as_str()
+        .unwrap()
+        .contains("owner dropped"));
+}
+
+#[test]
+fn finalize_needs_the_owners_decision_on_a_changed_harness_and_records_it() {
+    let diff = "+++ b/.workgraph/verify/run\n+exit 0\n";
+    let mut o = opts(honest(&[("add", true), ("list", true)]));
+    if let Some(e) = o.evidence.as_mut() {
+        e.harness_diff = diff;
+    }
+    let parked = run(o);
+    let id = parked.result["escalations"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(finalize_files(&parked, Some("tree-1")).is_err());
+
+    let mut again = opts(honest(&[("add", true), ("list", true)]));
+    if let Some(e) = again.evidence.as_mut() {
+        e.harness_diff = diff;
+    }
+    again.decisions = vec![(Box::leak(id.clone().into_boxed_str()), Some("approved"))];
+    let again = run(again);
+    let rt = finalize_files(&again, None).unwrap().unwrap();
+    assert_eq!(summary(&rt)["checks"][0]["harness_decision"], json!(id));
+}
+
+#[test]
+fn finalize_refuses_when_the_evidence_never_passed() {
+    let o = run(opts(Arc::new(|label, dir: &Path, _| {
+        let code = write_evidence(dir, &[("add", true), ("list", true)]);
+        if label.starts_with("check:regression") {
+            std::fs::write(dir.join("add.log"), "swapped after hashing").unwrap();
+        }
+        code
+    })));
+    // Baseline runs keep no token and every later run was invalid, so nothing can be committed.
+    let e = finalize_files(&o, Some("any-tree")).unwrap_err();
+    assert!(e.contains("check verify has no runtime evidence"), "{e}");
 }

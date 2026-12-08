@@ -1649,7 +1649,7 @@ High or critical residual risk is never `accepted_risk` by an agent: the contrac
 turns any such status that no owner decision answers into an escalation after Read and an
 incident afterwards.
 
-### 9.6 Runtime verification (proposal; only the evidence validator is built)
+### 9.6 Runtime verification (proposal; validator, kernel wiring and finalize built)
 
 Today nothing in workgraph runs the built app. The reviewer and the QA explorer read code, and
 `[[check]]` commands run test suites. This section adds a layer that drives the real app the way a
@@ -1946,10 +1946,32 @@ step:
 - If the evidence runner itself fails (a git or filesystem error), the check is unavailable,
   exactly as when a check cannot start.
 
+**Built: finalize (step 3).** `wg/src/haruspex/runtime_evidence.rs`, called by `finalize_at`
+before any approval is recorded:
+
+- `RunMeta` records the run's evidence checks and the ones the owner dropped.
+- For each evidence check, finalize refuses unless the latest `RuntimeEvidence` passed at the
+  current tree, any harness change it carries has the owner's `HARNESS-<sha12>` decision, and the
+  check's latest `CheckResult` is that same passing run at that tree. An invalid run mints no
+  token, so an older token alone proves nothing.
+- Each stored artifact is read back from `<run>/evidence/<label>/<check>/artifacts/` and must
+  still hash to the sha256 in the MAC'd token; a mismatch is an incident.
+- After `gate verification --record`, finalize replaces `.haruspex/evidence/<task>/runtime/` with
+  exactly `runtime.json` and `<check>/<artifact>`, so nothing else the worktree held there is
+  committed. `runtime.json` is written from the tokens: task, tree, and per check its label,
+  base, harness exit, features with results and hashes, left-out features, removed ids, harness
+  change and the decision that admitted it. A dropped task gets only `runtime.json`, whose
+  `dropped` names the checks and says the owner dropped them.
+- The worktree is the agent's, and the tree fingerprint ignores `.haruspex`, so finalize trusts
+  nothing there. A path to the runtime dir that runs through a symlink or a file is refused as
+  an incident before any approval. The files are staged with `git add -f` past any planted
+  ignore rule, and the index must then list every one. The runtime dir is never part of the
+  code commit, and its index entries are reset before finalize starts and after a finalize that
+  stops, so a failed attempt's evidence cannot ride in the next one's code commit.
+
 Not built, each waiting for the owner's yes, in this order:
 
-3. **Finalize:** the step that writes `.haruspex/evidence/<task>/runtime/`, and §9.5's step 1
-   requirement.
+3a. **The PR body and the owner report** listing each feature with its result.
 4. **One real harness**, landed and run as described under "The first harness". Until one
    exists, nothing above proves anything.
 5. **Job protocol 2:** `evidence` steps and `sandbox-agent evidence`.
