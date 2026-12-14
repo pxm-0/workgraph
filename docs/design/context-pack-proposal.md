@@ -3,6 +3,9 @@
 Status: **proposal, gated on measurement.** Nothing here is built. Step 0 decides whether any of
 it is.
 
+Superseded in part by `v2.md` §5: the repo wiki replaces the `context` field below. Step 0
+here still gates it.
+
 ## Problem
 
 Every run's Read stage (opus, high effort, `max_turns = 60` in `pipelines/dev.toml`) works out
