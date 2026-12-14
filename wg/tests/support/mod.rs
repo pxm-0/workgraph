@@ -98,7 +98,11 @@ pub struct Opts {
     pub release_blockers: Vec<&'static str>,
     /// Fields merged into the Reader's reply (a playbook and its proof).
     pub reading_extra: Value,
+    /// Runs before the driver with the repo dir and the memory path: files, git, a wiki.
+    pub setup: Option<Setup>,
 }
+
+pub type Setup = Arc<dyn Fn(&Path, &Path) + Send + Sync>;
 
 /// A fake sim sandbox: ready, or unavailable for a reason; the agent can die at a label.
 #[derive(Clone, Default)]
@@ -209,6 +213,7 @@ impl Default for Opts {
             overlay: None,
             release_blockers: vec!["Human approval for ready_to_release is pending."],
             reading_extra: json!({}),
+            setup: None,
         }
     }
 }
@@ -643,6 +648,9 @@ pub fn run_with(o: Opts, step: Step) -> Out {
     if let Some(m) = &o.memory {
         std::fs::create_dir_all(memory_path.parent().unwrap()).unwrap();
         std::fs::write(&memory_path, m).unwrap();
+    }
+    if let Some(setup) = &o.setup {
+        setup(&repo, &memory_path);
     }
     let ctx = RunCtx {
         ports: Ports {

@@ -4,6 +4,7 @@
 //! kernel reads it into the exact v1 value the factory has always had, and writes that value back
 //! as pages in one git commit per save; a failed save is reset to the last commit.
 
+pub mod knowledge;
 pub mod lint;
 pub mod page;
 
@@ -231,7 +232,7 @@ fn render_all(v: &Value) -> Result<(Pages, Pages), String> {
     Ok((files, folders))
 }
 
-fn index(v: &Value) -> Result<String, String> {
+fn index(dir: &Path, v: &Value) -> Result<String, String> {
     let ids: Vec<Value> = v["rules"]
         .as_array()
         .into_iter()
@@ -274,6 +275,18 @@ fn index(v: &Value) -> Result<String, String> {
     for k in models {
         body.push_str(&format!("- [{k}]({MODELS}/{}.md)\n", model_file(k)));
     }
+    let mut known = Vec::new();
+    for folder in knowledge::FOLDERS {
+        for (p, _) in pages(dir, folder)? {
+            known.push(rel(dir, &p));
+        }
+    }
+    if !known.is_empty() {
+        body.push_str("\n## Knowledge\n");
+        for k in known {
+            body.push_str(&format!("- [{}]({k})\n", k.trim_end_matches(".md")));
+        }
+    }
     Ok(page::render(&front, body.trim_end()))
 }
 
@@ -312,6 +325,17 @@ fn commit(dir: &Path, message: &str) -> Result<bool, String> {
 /// Writes `v` as pages in one commit. Owner hand edits are committed first, so a failed save
 /// resets to a commit that still holds them.
 pub fn write(dir: &Path, v: &Value) -> Result<(), String> {
+    write_with(dir, v, &[], "").map(|_| ())
+}
+
+/// [`write`], plus admitted knowledge edits in the same commit, their pages stamped with `head`.
+/// Returns the edits refused against the wiki's state (§7.5).
+pub fn write_with(
+    dir: &Path,
+    v: &Value,
+    knowledge: &[wg_factory::api::KnowledgeEdit],
+    head: &str,
+) -> Result<Vec<(String, String)>, String> {
     crate::memory::validate(v)?;
     crate::state_dirs::private_dir(dir)?;
     if !dir.join(".git").exists() {
@@ -320,8 +344,16 @@ pub fn write(dir: &Path, v: &Value) -> Result<(), String> {
     if has_head(dir) {
         commit(dir, "owner edits")?;
     }
-    match write_pages(dir, v).and_then(|line| commit(dir, &line).map(|_| ())) {
-        Ok(()) => Ok(()),
+    let mut refused = Vec::new();
+    let saved = write_pages(dir, v, |log| {
+        let (applied, no) = knowledge::apply(dir, knowledge, head)?;
+        log.extend(applied);
+        refused = no;
+        Ok(())
+    })
+    .and_then(|line| commit(dir, &line).map(|_| ()));
+    match saved {
+        Ok(()) => Ok(refused),
         Err(e) => {
             if has_head(dir) {
                 g(dir, &["reset", "-q", "--hard", "HEAD"])?;
@@ -335,7 +367,11 @@ pub fn write(dir: &Path, v: &Value) -> Result<(), String> {
 }
 
 /// The page writes of one save, and its log line.
-fn write_pages(dir: &Path, v: &Value) -> Result<String, String> {
+fn write_pages(
+    dir: &Path,
+    v: &Value,
+    mut extra: impl FnMut(&mut Vec<String>) -> Result<(), String>,
+) -> Result<String, String> {
     let (files, folders) = render_all(v)?;
     let put = |path: &str, text: &str| {
         let p = dir.join(path);
@@ -397,7 +433,8 @@ fn write_pages(dir: &Path, v: &Value) -> Result<String, String> {
             put(path, text)?;
         }
     }
-    put("index.md", &index(v)?)?;
+    extra(&mut log)?;
+    put("index.md", &index(dir, v)?)?;
     let line = format!(
         "## [{}] save | runs {}: {}",
         today(),

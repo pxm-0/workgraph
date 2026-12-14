@@ -5,7 +5,8 @@ use crate::ids::one_line;
 use serde::Deserialize;
 use serde_json::Value;
 use wg_factory::api::{
-    Added, Assign, Challenge, FixLevel, Learn, Proposal, RuleDraft, Scope, Work,
+    Added, Assign, Challenge, FixLevel, KnowledgeEdit, KnowledgeOp, Learn, Proposal, RuleDraft,
+    Scope, Work,
 };
 
 #[derive(Deserialize)]
@@ -97,6 +98,47 @@ pub fn work(v: &Value) -> Result<Work, String> {
 struct WireLearn {
     rules: Vec<WireRule>,
     proposals: Vec<WireProposal>,
+    #[serde(default)]
+    wiki: Vec<WireKnowledge>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireKnowledge {
+    op: String,
+    page: String,
+    paths: Vec<String>,
+    sources: Vec<String>,
+    body: String,
+}
+
+/// Knowledge edits, by shape only; the kernel checks them against the repo (design v2 §7.5).
+fn knowledge(w: Vec<WireKnowledge>) -> Result<Vec<KnowledgeEdit>, String> {
+    use crate::wiki::knowledge::{shape, MAX_EDITS};
+    if w.len() > MAX_EDITS {
+        return Err(format!("at most {MAX_EDITS} wiki edits"));
+    }
+    let edits = w
+        .into_iter()
+        .map(|k| {
+            let op = match k.op.as_str() {
+                "create" => KnowledgeOp::Create,
+                "replace" => KnowledgeOp::Replace,
+                "append" => KnowledgeOp::Append,
+                _ => return Err("a wiki edit has an unknown op".to_string()),
+            };
+            let e = KnowledgeEdit {
+                op,
+                page: k.page,
+                paths: k.paths,
+                sources: k.sources,
+                body: k.body,
+            };
+            shape(&e).map(|()| e)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    super::unique(edits.iter().map(|e| e.page.as_str()), "wiki page")?;
+    Ok(edits)
 }
 
 #[derive(Deserialize)]
@@ -204,7 +246,12 @@ pub fn learn(v: &Value, ctx: &Ctx) -> Result<Learn, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(Learn { rules, proposals })
+    let wiki = knowledge(w.wiki)?;
+    Ok(Learn {
+        rules,
+        proposals,
+        wiki,
+    })
 }
 
 #[cfg(test)]
@@ -241,6 +288,40 @@ mod tests {
             None
         );
         assert!(work(&json!({ "summary": "s", "x": 1 })).is_err());
+    }
+
+    #[test]
+    fn learn_wiki_edits_are_checked_for_shape() {
+        let edit = |op: &str, page: &str| json!({ "op": op, "page": page, "paths": ["src"], "sources": ["run:r-1"], "body": "Facts." });
+        let with = |wiki: Value| json!({ "rules": [], "proposals": [], "wiki": wiki });
+        let ok = learn(
+            &with(json!([
+                edit("create", "map/api"),
+                edit("append", "concept/x")
+            ])),
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(ok.wiki.len(), 2);
+        assert_eq!(ok.wiki[1].op, KnowledgeOp::Append);
+        assert!(learn(&json!({ "rules": [], "proposals": [] }), &ctx())
+            .unwrap()
+            .wiki
+            .is_empty());
+        let six: Vec<Value> = (0..6)
+            .map(|i| edit("create", &format!("map/p{i}")))
+            .collect();
+        for bad in [
+            with(json!([edit("delete", "map/api")])),
+            with(json!([edit("create", "rules/active/r1")])),
+            with(json!([
+                edit("create", "map/api"),
+                edit("replace", "map/api")
+            ])),
+            with(Value::Array(six)),
+        ] {
+            assert!(learn(&bad, &ctx()).is_err(), "{bad}");
+        }
     }
 
     #[test]

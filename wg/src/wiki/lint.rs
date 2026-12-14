@@ -1,6 +1,7 @@
 //! `wg wiki lint` (design v2 §7.6): mechanical checks only, no model. Unparseable pages,
-//! quarantined rules, pages past the size cap, dead relative links, `index.md` drift, and a
-//! stopgap whose check name is no longer approved for the repo.
+//! quarantined rules, knowledge pages in the wrong folder or failing the sanitizer, pages past
+//! the size cap, dead relative links, `index.md` drift, and a stopgap whose check name is no
+//! longer approved for the repo.
 
 use super::{page, pages, ACTIVE, MODELS, RETIRED, STOPGAP};
 use serde_json::{json, Value};
@@ -10,7 +11,7 @@ use std::path::Path;
 pub const MAX_LINES: usize = 120;
 
 /// Relative markdown link targets: `](target)` with no scheme and no anchor-only target.
-fn links(text: &str) -> Vec<String> {
+pub(crate) fn links(text: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut rest = text;
     while let Some(i) = rest.find("](") {
@@ -38,7 +39,10 @@ pub fn lint(dir: &Path, approved: &[String]) -> Result<Vec<Value>, String> {
         dir.join("index.md"),
         std::fs::read_to_string(dir.join("index.md")).map_err(|e| e.to_string())?,
     )];
-    for folder in [ACTIVE, STOPGAP, RETIRED, MODELS] {
+    for folder in [ACTIVE, STOPGAP, RETIRED, MODELS]
+        .into_iter()
+        .chain(super::knowledge::FOLDERS)
+    {
         all.extend(pages(dir, folder)?);
     }
     let mut ids_on_disk = Vec::new();
@@ -67,6 +71,20 @@ pub fn lint(dir: &Path, approved: &[String]) -> Result<Vec<Value>, String> {
             }
             if let Some(id) = front.get("id").and_then(toml::Value::as_str) {
                 ids_on_disk.push(id.to_string());
+            }
+        }
+        if let Some(folder) = super::knowledge::FOLDERS
+            .iter()
+            .find(|f| name.starts_with(&format!("{f}/")))
+        {
+            if front.get("kind").and_then(toml::Value::as_str) != Some(folder) {
+                flag(
+                    &name,
+                    format!("is in {folder}/ but its kind is not {folder}"),
+                );
+            }
+            if let Err(why) = super::knowledge::sanitize(&body) {
+                flag(&name, format!("is hidden from every stage: {why}"));
             }
         }
         if name.starts_with(STOPGAP) {

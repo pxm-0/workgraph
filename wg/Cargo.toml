@@ -134,3 +134,7 @@ path = "tests/proof_flow.rs"
 [[test]]
 name = "ladder_flow"
 path = "tests/ladder_flow.rs"
+
+[[test]]
+name = "wiki_flow"
+path = "tests/wiki_flow.rs"

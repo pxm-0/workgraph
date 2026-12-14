@@ -1,6 +1,6 @@
 //! Learned rule text is persisted untrusted text that reaches future prompts (design §10.3).
 
-const BANNED: [&str; 19] = [
+pub const BANNED: [&str; 19] = [
     "http://",
     "https://",
     "www.",

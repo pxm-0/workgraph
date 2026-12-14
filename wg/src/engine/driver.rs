@@ -143,6 +143,7 @@ pub fn run_task(ctx: &RunCtx, start: Start, step: Step) -> Result<Ran, String> {
         can_save: start.memory.can_save,
         chain: start.chain.clone(),
     };
+    super::wiki::start(ctx, &mut k, &start.memory_path)?;
     let mut l = Loop {
         ctx,
         k,
@@ -280,8 +281,17 @@ impl Loop<'_> {
                     )?;
                     return Ok(None);
                 }
-                match memory_store::save(&self.memory_path, &m, &self.raw_models) {
-                    Ok(rejected) => {
+                let head = super::wiki::head(self.ctx, &mut self.k)?;
+                match memory_store::save_with(
+                    &self.memory_path,
+                    &m,
+                    &self.raw_models,
+                    &self.k.wiki_edits,
+                    &head,
+                ) {
+                    Ok(saved) => {
+                        super::wiki::saved(self.ctx, &self.k, &saved)?;
+                        let rejected = saved.rejected;
                         for (id, why) in &rejected {
                             j.append("rule_rejected", json!({ "rule": id, "why": why }))?;
                         }
@@ -651,6 +661,7 @@ impl Loop<'_> {
             }
             (Role::Reader, Ok(Reply::Reading(r))) => self.k.reading = Some(r.clone()),
             (Role::Learner, Ok(Reply::Learn(l))) => {
+                super::wiki::admit(self.ctx, &mut self.k, l)?;
                 for (sig, why) in self.k.record_ladder(l).to_vec() {
                     self.ctx
                         .journal

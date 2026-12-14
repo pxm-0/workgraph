@@ -346,6 +346,29 @@ impl FixLevel {
 pub struct Learn {
     pub rules: Vec<RuleDraft>,
     pub proposals: Vec<Proposal>,
+    /// Knowledge-page edits (design v2 §7.5). The factory never reads them: the kernel validates
+    /// them against the repo and writes them with the run's memory save.
+    pub wiki: Vec<KnowledgeEdit>,
+}
+
+/// How a knowledge edit changes its page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KnowledgeOp {
+    Create,
+    Replace,
+    Append,
+}
+
+/// One proposed knowledge page edit: `page` is `<folder>/<name>`, without `.md`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KnowledgeEdit {
+    pub op: KnowledgeOp,
+    pub page: String,
+    /// Repo paths the page describes; each must exist, or the page is hidden.
+    pub paths: Vec<String>,
+    /// `run:<id>` or `commit:<sha>`: where the knowledge came from.
+    pub sources: Vec<String>,
+    pub body: String,
 }
 
 /// A QA explorer's verdict: whether the change holds up, and what it found.

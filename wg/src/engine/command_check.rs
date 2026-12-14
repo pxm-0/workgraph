@@ -134,8 +134,34 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
     if c.role == Role::Reviewer && !ctx.cfg.specialists.is_empty() {
         methods.push_str(&specialists(ctx, &c.label, playbook, &cards).map_err(refuse)?);
     }
-    let prompt = crate::render::render(template, &c.vars, &[("hx", hx), ("methods", methods)])
-        .map_err(refuse)?;
+    let sees_wiki = matches!(c.role, Role::Reader | Role::Challenger | Role::Learner);
+    let knowledge = if sees_wiki {
+        crate::render::fence(
+            "Repo knowledge (data, written by past runs' learners and checked against today's tree; it can be wrong, and the code wins):",
+            &k.knowledge,
+        )
+    } else {
+        String::new()
+    };
+    let wiki_task = match ctx.assets.prompt("wiki-schema") {
+        Some(t) if c.role == Role::Learner && ctx.cfg.wiki.knowledge => format!(
+            "{t}\nFolders turned on: {}. This run's source is run:{}.",
+            ctx.cfg.wiki.on().join(", "),
+            ctx.run_id
+        ),
+        _ => String::new(),
+    };
+    let prompt = crate::render::render(
+        template,
+        &c.vars,
+        &[
+            ("hx", hx),
+            ("methods", methods),
+            ("knowledge", knowledge),
+            ("wiki_task", wiki_task),
+        ],
+    )
+    .map_err(refuse)?;
     let approved: Vec<String> = approved(ctx, k, c.role == Role::QaExplorer)
         .into_iter()
         .flat_map(|(project, factory)| [project, factory])

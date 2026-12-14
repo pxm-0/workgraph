@@ -60,6 +60,10 @@ pub struct Kernel {
     pub worked: Vec<String>,
     /// Review findings' repros the kernel reran, proven or refuted (design v2 §4.2).
     pub review_repros: Vec<super::qa_proof::ReviewRepro>,
+    /// The knowledge pages still true of the tree, for Read, Challenge and Learn (v2 §7.4).
+    pub knowledge: String,
+    /// Learn's knowledge edits the kernel admitted; written with the memory save (v2 §7.5).
+    pub wiki_edits: Vec<wg_factory::api::KnowledgeEdit>,
     /// Sigs memory already held a rule for when the run started.
     pub memory_sigs: Vec<String>,
     /// Failures that came back under a written rule and got no fix above `doc` (design v2 §4.3).

@@ -50,6 +50,8 @@ struct File {
     review: ReviewFile,
     #[serde(default)]
     perf: Perf,
+    #[serde(default)]
+    wiki: Wiki,
 }
 
 /// `[review]`: the specialist cards the kernel may add to a review (design v2 §5).
@@ -105,6 +107,44 @@ pub struct CheckEntry {
     /// `bench`: the check prints a number the perf playbook compares (design v2 §4).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+}
+
+/// `[wiki]`: knowledge pages (design v2 §7.4, §7.5). Off until the context pack's Step 0 says the
+/// Read share is worth it; below 30%, turn on only `decision` and `concept` (§7.8).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Wiki {
+    #[serde(default)]
+    pub knowledge: bool,
+    #[serde(default = "Wiki::default_folders")]
+    pub folders: Vec<String>,
+}
+
+impl Wiki {
+    fn default_folders() -> Vec<String> {
+        crate::wiki::knowledge::FOLDERS
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
+    }
+
+    /// The folders a run reads and writes: none while knowledge is off.
+    pub fn on(&self) -> &[String] {
+        if self.knowledge {
+            &self.folders
+        } else {
+            &[]
+        }
+    }
+}
+
+impl Default for Wiki {
+    fn default() -> Wiki {
+        Wiki {
+            knowledge: false,
+            folders: Wiki::default_folders(),
+        }
+    }
 }
 
 /// `[perf]`: how the kernel judges a perf task's bench (design v2 §4).
@@ -171,6 +211,7 @@ pub struct Config {
     /// The owner's pool of review specialist cards; the kernel picks from it per review.
     pub specialists: Vec<String>,
     pub perf: Perf,
+    pub wiki: Wiki,
 }
 
 fn abs_tool(name: &str, v: Option<String>, default: &str) -> Result<String, String> {
@@ -207,6 +248,14 @@ pub fn parse(text: &str) -> Result<Config, String> {
     }
     if f.perf.better != "lower" && f.perf.better != "higher" {
         return Err("[perf].better must be \"lower\" or \"higher\"".into());
+    }
+    if let Some(x) = f
+        .wiki
+        .folders
+        .iter()
+        .find(|x| !crate::wiki::knowledge::FOLDERS.contains(&x.as_str()))
+    {
+        return Err(format!("[wiki].folders: {x:?} is not a knowledge folder"));
     }
     if let Some(c) = f
         .check
@@ -302,6 +351,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
         methods: f.methods,
         specialists: f.review.specialists,
         perf: f.perf,
+        wiki: f.wiki,
         checks: f.check,
         shift: crate::shift::config::shift(f.shift, f.intake)?,
         repos: f.repo,
@@ -410,6 +460,24 @@ mod tests {
                 .contains("at most 4")
         );
         assert!(parse("[[skill_pack]]\nplugin = \"a b\"\nversion = \"1\"\n").is_err());
+    }
+
+    #[test]
+    fn wiki_knowledge_is_off_by_default_and_names_known_folders() {
+        let off = parse("").unwrap().wiki;
+        assert!(!off.knowledge);
+        assert!(off.on().is_empty());
+        let on = parse("[wiki]\nknowledge = true\nfolders = [\"decision\", \"concept\"]\n")
+            .unwrap()
+            .wiki;
+        assert_eq!(on.on(), ["decision", "concept"]);
+        assert_eq!(
+            parse("[wiki]\nknowledge = true\n").unwrap().wiki.on().len(),
+            4
+        );
+        assert!(parse("[wiki]\nfolders = [\"rules\"]\n")
+            .unwrap_err()
+            .contains("not a knowledge folder"));
     }
 
     #[test]

@@ -160,6 +160,25 @@ impl Drop for Lock {
 /// Validates against v1 and the rule sanitizer, keeps a `.bak`, replaces atomically. Returns the
 /// rejected rules as `(id, reason)`; they are reported, never saved.
 pub fn save(path: &Path, m: &Memory, raw_models: &Value) -> Result<Vec<(String, String)>, String> {
+    save_with(path, m, raw_models, &[], "").map(|s| s.rejected)
+}
+
+/// What a save kept out: rules the sanitizer rejected, and knowledge edits the wiki's state
+/// refused.
+#[derive(Debug, Default)]
+pub struct Saved {
+    pub rejected: Vec<(String, String)>,
+    pub refused: Vec<(String, String)>,
+}
+
+/// [`save`], with admitted knowledge edits written in the same commit (design v2 §7.5).
+pub fn save_with(
+    path: &Path,
+    m: &Memory,
+    raw_models: &Value,
+    knowledge: &[wg_factory::api::KnowledgeEdit],
+    head: &str,
+) -> Result<Saved, String> {
     let mut rejected = Vec::new();
     let mut kept = Memory {
         rules: Vec::new(),
@@ -184,13 +203,13 @@ pub fn save(path: &Path, m: &Memory, raw_models: &Value) -> Result<Vec<(String, 
             })?;
         }
     }
-    crate::wiki::write(&dir, &v)?;
+    let refused = crate::wiki::write_with(&dir, &v, knowledge, head)?;
     // Migrated once: the v1 file stays beside the wiki under a name no load reads.
     if path.exists() {
         std::fs::rename(path, path.with_extension("v1.json"))
             .map_err(|e| format!("cannot rename {}: {e}", path.display()))?;
     }
-    Ok(rejected)
+    Ok(Saved { rejected, refused })
 }
 
 /// `wg memory import`: copies a repo's `.claude/work-memory.json` once, if it passes v1 and no

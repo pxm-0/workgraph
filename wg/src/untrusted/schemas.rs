@@ -99,6 +99,12 @@ pub fn schema(id: SchemaId) -> Value {
                             "level": { "type": "string", "enum": ["architecture", "type", "lint", "test", "doc"] } }),
                     &["category", "proposal", "evidence"],
                 )),
+                "wiki": list(obj(
+                    json!({ "op": { "type": "string", "enum": ["create", "replace", "append"] },
+                            "page": s(), "paths": { "type": "array", "items": s() },
+                            "sources": { "type": "array", "items": s() }, "body": s() }),
+                    &["op", "page", "paths", "sources", "body"],
+                )),
             }),
             &["rules", "proposals"],
         ),

@@ -9,6 +9,7 @@ pub mod publish;
 pub mod qa_proof;
 pub mod risk;
 pub mod stage_exec;
+pub mod wiki;
 
 use crate::budget::Ledger;
 use crate::config::Config;

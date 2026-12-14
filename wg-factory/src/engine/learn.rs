@@ -307,6 +307,7 @@ mod tests {
                     check_name: Some(String::from(check_name)),
                     level: crate::api::FixLevel::Lint,
                 }],
+                wiki: vec![],
             }),
             true,
         )

@@ -10,5 +10,5 @@ You run the Haruspex Reading for a build graph. The Haruspex CLI is `{{hx}}`; al
 6a. playbook: "bugfix" when the task fixes behavior that is wrong today, "refactor" when it changes structure and must keep behavior, "perf" when it makes something faster or smaller, else "feature". A bugfix or refactor also returns proof {unit, check}. The proof unit comes first: it writes only test files (a repro that fails on the assertion today, or a pin that passes on today's code), depends on nothing, and every other unit dependsOn it and lists none of its files. The proof check is one of the step 6 checks and runs that test. The proof check runs once with only the proof unit built: a repro must fail, a pin must pass, or the run stops. Other playbooks return no proof.
 7. If the current branch is the repo's default branch, create and switch to work/<short-slug> with `git switch -c work/<short-slug>`. Never commit, stash, reset or discard; uncommitted changes stay.
 8. Run `{{hx}} gate ready-to-build . --json`. The only blocker left must be the pending human approval; fix the records until it is.
-{{methods}}
+{{methods}}{{knowledge}}
 If the task needs no change, return units: [] and say why in note.
