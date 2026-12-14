@@ -255,6 +255,11 @@ pub fn run(dirs: &Dirs, cfg: &Config) -> Result<Value, String> {
         "shift_started",
         json!({ "binary": crate::claude::replay::binary_hash(), "stale_lock_pid": lock.1 }),
     )?;
+    // The memory wikis, checked mechanically (design v2 §7.6); a lint problem never stops a shift.
+    match crate::cli::admin::lint_all(&dirs.memory_root(), cfg) {
+        Ok(v) => j.append("wiki_lint", v)?,
+        Err(why) => j.append("warning", json!({ "wiki_lint": why }))?,
+    };
     let gh = Gh::new(&cfg.gh_bin, dir.join("gh"));
     // The canary over the last shift, which may have died on a newly installed binary (§12.5).
     if let Some(prev) = &previous {

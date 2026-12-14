@@ -84,6 +84,13 @@ struct Loop<'a> {
 }
 
 pub fn run_task(ctx: &RunCtx, start: Start, step: Step) -> Result<Ran, String> {
+    // A card the owner turned on must exist and fit its role before any call is paid for.
+    crate::methods::cards(ctx.assets.methods())
+        .and_then(|c| {
+            crate::methods::check(&ctx.cfg.methods, &c)?;
+            crate::specialists::check(&ctx.cfg.specialists, &c)
+        })
+        .map_err(|e| format!("method cards: {e}"))?;
     let mut k = Kernel {
         decided: start.decisions.iter().map(|d| d.id.clone()).collect(),
         resume_task: start.resume_task.clone(),
@@ -91,6 +98,13 @@ pub fn run_task(ctx: &RunCtx, start: Start, step: Step) -> Result<Ran, String> {
         initializing: start.initializing,
         start_branch: start.start_branch.clone(),
         baseline_floor: start.baseline_floor.clone(),
+        memory_sigs: start
+            .memory
+            .memory
+            .rules
+            .iter()
+            .map(|r| r.sig.clone())
+            .collect(),
         approvals: ctx.ports.hx.approvals()?,
         managed: ctx.ports.hx.managed_hash()?,
         tainted: start.tainted_earlier
@@ -129,6 +143,7 @@ pub fn run_task(ctx: &RunCtx, start: Start, step: Step) -> Result<Ran, String> {
         can_save: start.memory.can_save,
         chain: start.chain.clone(),
     };
+    super::wiki::start(ctx, &mut k, &start.memory_path)?;
     let mut l = Loop {
         ctx,
         k,
@@ -266,8 +281,17 @@ impl Loop<'_> {
                     )?;
                     return Ok(None);
                 }
-                match memory_store::save(&self.memory_path, &m, &self.raw_models) {
-                    Ok(rejected) => {
+                let head = super::wiki::head(self.ctx, &mut self.k)?;
+                match memory_store::save_with(
+                    &self.memory_path,
+                    &m,
+                    &self.raw_models,
+                    &self.k.wiki_edits,
+                    &head,
+                ) {
+                    Ok(saved) => {
+                        super::wiki::saved(self.ctx, &self.k, &saved)?;
+                        let rejected = saved.rejected;
                         for (id, why) in &rejected {
                             j.append("rule_rejected", json!({ "rule": id, "why": why }))?;
                         }
@@ -293,6 +317,7 @@ impl Loop<'_> {
             }
             Command::Publish { title } => {
                 j.append("command", json!({ "what": "publish" }))?;
+                super::bench::at_final(self.ctx, &mut self.k)?;
                 let r = match &self.publish {
                     Some(def) => super::publish::publish(self.ctx, &self.k, def, &title),
                     None => Err("the pipeline has no publish stage".into()),
@@ -355,7 +380,10 @@ impl Loop<'_> {
                 j.append("parked", json!({ "human": gate, "ask": ask }))?;
                 Ok(Some(End::AwaitingOwner { gate, ask }))
             }
-            Command::Finish(o) => Ok(Some(End::Finish(o))),
+            Command::Finish(o) => {
+                super::bench::at_final(self.ctx, &mut self.k)?;
+                Ok(Some(End::Finish(o)))
+            }
         }
     }
 
@@ -403,9 +431,16 @@ impl Loop<'_> {
                 self.k.sandbox_runs.extend(evidence);
                 if label == "check:baseline" {
                     self.k.record_baseline(&results);
-                    if self.k.gate.is_empty() {
+                    if self.k.nothing_verifies() {
                         return Ok(Some(End::NeedsDecision(vec![self.k.baseline_escalation()])));
                     }
+                    super::bench::base(self.ctx, &mut self.k)?;
+                } else if label.starts_with("prove:") {
+                    let held = self.k.record_proof(&results);
+                    self.ctx.journal.append(
+                        "proof",
+                        json!({ "label": label, "held": held, "gate": self.k.gate }),
+                    )?;
                 } else {
                     for r in results.iter().filter(|r| !r.passed()) {
                         let sig =
@@ -454,6 +489,11 @@ impl Loop<'_> {
             )?;
             let r = command_check::llm(self.ctx, &self.k, &c, self.max_units);
             if let (Ok(_), Some(unit)) = (&r, c.unit.as_deref()) {
+                if matches!(c.role, Role::Worker | Role::Fixer)
+                    && !self.k.worked.iter().any(|w| w == unit)
+                {
+                    self.k.worked.push(unit.to_string());
+                }
                 if super::risk::taints(&mut self.k, c.role, unit) {
                     self.ctx.journal.append(
                         "risk_updated",
@@ -620,6 +660,14 @@ impl Loop<'_> {
                     .push_back(Event::KernelEscalations(self.k.kernel_only()));
             }
             (Role::Reader, Ok(Reply::Reading(r))) => self.k.reading = Some(r.clone()),
+            (Role::Learner, Ok(Reply::Learn(l))) => {
+                super::wiki::admit(self.ctx, &mut self.k, l)?;
+                for (sig, why) in self.k.record_ladder(l).to_vec() {
+                    self.ctx
+                        .journal
+                        .append("fix_ladder", json!({ "sig": sig, "why": why }))?;
+                }
+            }
             (Role::Challenger, Ok(Reply::Challenge(ch))) => {
                 self.k.challenge_escalations = ch.escalations.clone();
                 self.k.challenge_added = ch.added.clone();
@@ -648,6 +696,25 @@ impl Loop<'_> {
                 }
             }
             (Role::Reviewer, Ok(Reply::Review(rv))) => {
+                let rv = match super::qa_proof::review_evidence(self.ctx, &self.k, &c.label, rv) {
+                    Ok((rv, records)) => {
+                        self.k.review_repros.extend(records);
+                        rv
+                    }
+                    Err(why) if why.starts_with("sandbox unavailable") => {
+                        self.ctx
+                            .journal
+                            .append("parked", json!({ "label": c.label, "reason": why }))?;
+                        return Ok(Some(End::Parked(why)));
+                    }
+                    Err(why) => {
+                        return Ok(Some(End::Failed(format!(
+                            "cannot rerun the Reviewer's repros: {why}"
+                        ))))
+                    }
+                };
+                a.reply = Ok(Reply::Review(rv.clone()));
+                let rv = &rv;
                 self.k.review = Some(rv.clone());
                 if rv.passed && c.tier == Tier::Opus {
                     let tree = self.ctx.ports.repo.tree()?;

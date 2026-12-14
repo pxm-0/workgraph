@@ -53,8 +53,12 @@ Do not look for a Haruspex CLI: `wg` uses only the one pinned in `~/.workgraph/f
    refused to start: show it and stop.
 3. The fields: `status, branch, haruspex, verified, reviewed, review, checks, checksAlreadyFailing,
    done, skipped, stuck, fixRounds, reviewFixRounds, outOfScope, userChangesBefore, models, rules,
-   proposals, next, runId, costUsd, spend, callsWithUnknownCost, memorySaved, logDir`.
-   `verified`, `reviewed` and `checks` come from the kernel's own evidence.
+   proposals, next, runId, costUsd, spend, callsWithUnknownCost, memorySaved, logDir,
+   reviewRepros, fixLadder`. `verified`, `reviewed` and `checks` come from the kernel's own
+   evidence. `haruspex.playbook` is the Reader's class (feature, bugfix, refactor, perf);
+   `haruspex.proof` is a bugfix's repro or a refactor's pin and whether the kernel saw it hold;
+   `haruspex.bench` is a perf task's base and final medians. A proof that did not hold, or a bench
+   that did not beat the base, leaves `verified: false`.
 
 ## 4. If it returns `needs_decision`
 
@@ -70,6 +74,10 @@ and marked "(Recommended)", using AskUserQuestion (up to 4 questions per call).
   decision only when they choose to let the run edit on top of their changes.
 - `BASELINE` (every required check already fails): the owner fixes the checks or removes them from
   `required_checks` with a note; never you.
+- `PROOF`: the Reading's proof check is not one of the task's `required_checks`; the owner adds
+  it, or the rerun's Reading names a required check.
+- `BENCH`: a perf task with no bench check; on the owner's yes, run the `allow-check` command
+  above with `--kind bench` for the repo's own benchmark command (it must print a number).
 
 Then write the answers as `[{"id": <escalation id>, "answer": <the user's answer in their words>}]`
 and `userChangesBefore` as a JSON array to scratch files and rerun with `--task-id <taskId>
@@ -90,7 +98,10 @@ files changed outside the plan, the model each unit ran on, rules added / revise
 top weights, spend per stage and provider from `spend`, and the `proposals` (guardrail ideas from
 the retro lens: list them, never apply them unasked). List `rules.stopgaps` first: each is a rule
 standing in for an automated check nobody has landed yet, and landing that check (approved under
-its `checkName`) is the real fix and retires the rule. Name any `rules.retired` too. Run `git diff --stat` and include it.
+its `checkName`) is the real fix and retires the rule. Name any `rules.retired` too. Name each
+`fixLadder` sig: it failed again although a rule for it was already in memory, so prose did not
+hold and it needs a check, a type or a structural fix. For each `reviewRepros` entry, say whether
+the kernel's rerun proved or refuted the reviewer's finding. Run `git diff --stat` and include it.
 Skipped risky units are the user's to do, or to approve one at a time.
 
 ## 7. The user's one approval

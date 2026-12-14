@@ -209,6 +209,36 @@ fn sandbox_section(ctx: &RunCtx, k: &Kernel) -> String {
     )
 }
 
+/// The playbook's own evidence (design v2 §4): the proof that held, and a perf task's numbers.
+fn evidence_lines(k: &Kernel) -> String {
+    let mut out = String::new();
+    if let (Some((p, must_fail)), Some(true)) = (k.proof(), k.proof_held) {
+        let what = if must_fail {
+            "fails before the fix"
+        } else {
+            "passes on unchanged code"
+        };
+        out.push_str(&format!(
+            "\n- Proof: `{}` (unit {}) {what}, checked by the kernel",
+            p.check, p.unit
+        ));
+    }
+    if let Some(b) = &k.bench {
+        let num = |v: Option<f64>| v.map_or("none".to_string(), |v| format!("{v}"));
+        out.push_str(&format!(
+            "\n- Bench `{}` ({} is better, median of {}): base {}, final {}, gain {} (at least {:.1}% asked)",
+            b.check,
+            b.better,
+            b.runs,
+            num(b.base),
+            num(b.last.as_ref().map(|(_, m)| *m)),
+            b.gain().map_or("unknown".to_string(), |g| format!("{:.1}%", g * 100.0)),
+            b.min_gain * 100.0
+        ));
+    }
+    out
+}
+
 fn body(ctx: &RunCtx, k: &Kernel, issue: u64) -> String {
     let review = match &k.review {
         Some(r) => r
@@ -225,11 +255,12 @@ fn body(ctx: &RunCtx, k: &Kernel, issue: u64) -> String {
         k.left_out.join(", ")
     };
     format!(
-        "Closes #{issue}\n\nDraft PR by a workgraph shift. Nothing here is approved: the owner approves with `/workgraph:work approve {}#<this PR>`, which records Haruspex verification.\n\n- Haruspex task: {}\n- Gate checks, passing at the current tree: {}\n- Checks already failing before the change: {failing}\n- Independent review (opus): passed\n- Run: {}\n\nCriteria verdicts:\n{review}\n{}",
+        "Closes #{issue}\n\nDraft PR by a workgraph shift. Nothing here is approved: the owner approves with `/workgraph:work approve {}#<this PR>`, which records Haruspex verification.\n\n- Haruspex task: {}\n- Gate checks, passing at the current tree: {}\n- Checks already failing before the change: {failing}\n- Independent review (opus): passed\n- Run: {}{}\n\nCriteria verdicts:\n{review}\n{}",
         ctx.repo_name,
         k.task_id(),
         k.gate.join(", "),
         ctx.run_id,
+        evidence_lines(k),
         sandbox_section(ctx, k),
     )
 }
@@ -324,6 +355,8 @@ mod tests {
         let k = Kernel {
             reading: Some(Reading {
                 branch: "wg/1-x".into(),
+                playbook: Default::default(),
+                proof: None,
                 note: None,
                 task_id: "T-001".into(),
                 initialized: false,

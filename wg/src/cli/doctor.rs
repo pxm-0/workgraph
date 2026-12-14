@@ -180,6 +180,9 @@ pub fn doctor(args: &[String]) -> Result<Value, String> {
                 }
             }
         }
+        for (name, ok, level, detail) in packs_and_methods(cfg, &dirs.home, &assets) {
+            add(&name, ok, level, detail);
+        }
         for p in &cfg.auth.providers {
             let note = match (&p.kind, &p.keychain_service) {
                 (Kind::Gateway { .. }, _) => {
@@ -203,6 +206,67 @@ pub fn doctor(args: &[String]) -> Result<Value, String> {
         .iter()
         .all(|c| c["ok"] == true || c["level"] == "warning");
     Ok(json!({ "ok": ok, "checks": checks }))
+}
+
+/// One line per skill pack (pinned against installed, and the cards that cite it) and one for the
+/// owner's `[methods]` (design v2 §6, §8). A drifted pack is a warning (its stages run without it);
+/// a bad `[methods]` is an error (every stage with a card would be refused).
+fn packs_and_methods(
+    cfg: &crate::config::Config,
+    home: &Path,
+    assets: &crate::assets::Assets,
+) -> Vec<(String, bool, &'static str, String)> {
+    let installed = crate::packs::installed(home);
+    let cards = crate::methods::cards(assets.methods());
+    let mut out = Vec::new();
+    for p in &cfg.skill_packs {
+        let have = installed.get(&p.plugin);
+        let cited: Vec<&str> = cards
+            .iter()
+            .flat_map(|c| c.values())
+            .filter(|c| c.source == p.plugin)
+            .map(|c| c.name.as_str())
+            .collect();
+        let mode = if p.invoke.is_empty() {
+            "vendored only, off in stages".to_string()
+        } else {
+            format!("invokes {}", p.invoke.join(", "))
+        };
+        let ok = p.invoke.is_empty() || have == Some(&p.version);
+        out.push((
+            format!("skill pack {}", p.plugin),
+            ok,
+            "warning",
+            format!(
+                "pinned {}, installed {}; {mode}; cards: {}",
+                p.version,
+                have.map(String::as_str).unwrap_or("none"),
+                if cited.is_empty() {
+                    "none".into()
+                } else {
+                    cited.join(", ")
+                }
+            ),
+        ));
+    }
+    let methods = cards.and_then(|c| {
+        crate::methods::check(&cfg.methods, &c)?;
+        crate::specialists::check(&cfg.specialists, &c)
+    });
+    out.push(match methods {
+        Ok(()) => (
+            "methods".into(),
+            true,
+            "error",
+            format!(
+                "{} roles with cards on, {} review specialists in the pool",
+                cfg.methods.len(),
+                cfg.specialists.len()
+            ),
+        ),
+        Err(e) => ("methods".into(), false, "error", e),
+    });
+    out
 }
 
 #[cfg(test)]

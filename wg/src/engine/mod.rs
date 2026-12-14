@@ -1,5 +1,6 @@
 //! The engine driver: runs the factory's step loop, validates every command, and executes it.
 
+pub mod bench;
 pub mod command_check;
 pub mod convert;
 pub mod driver;
@@ -8,6 +9,7 @@ pub mod publish;
 pub mod qa_proof;
 pub mod risk;
 pub mod stage_exec;
+pub mod wiki;
 
 use crate::budget::Ledger;
 use crate::config::Config;

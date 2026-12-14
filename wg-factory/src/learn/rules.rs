@@ -274,6 +274,7 @@ mod tests {
             evidence: String::from("e"),
             sig: sig.map(String::from),
             check_name: sig.map(|s| format!("{s}-check")),
+            level: crate::api::FixLevel::default(),
         }
     }
 

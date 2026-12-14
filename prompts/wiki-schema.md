@@ -1,0 +1,6 @@
+3. Wiki: the repo knowledge above is what past runs learned about this repo. You may return up to 5 edits in "wiki", each {op, page, paths, sources, body}, for what this run had to work out that the next Reader would otherwise rediscover:
+- "map/<name>": where things live (modules, entry points, which code owns which state).
+- "concept/<name>": a domain term and what it means in this code.
+- "decision/<name>": why something is the way it is, citing the commit that made it so.
+- "command/<name>": how to build, test, bench or run something here; a hint for the Reader, never run by the factory.
+Names are 1-48 of a-z 0-9 - _. op "create" makes a page that does not exist yet, "replace" rewrites one shown above, "append" adds a section to one. "paths" lists the repo-relative files or folders the page describes; each must exist. "sources" lists where it came from: this run (given below) or "commit:<sha>" of a commit in this branch's history. The body is markdown, at most 120 lines, facts only, no URLs and no secrets; link other pages by relative path. Correct a page above that this run proved wrong, rather than adding a second one. An empty list is fine, and is right when nothing new was learned.

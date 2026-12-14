@@ -1,5 +1,6 @@
 //! `{{var}}` rendering over a closed variable set. Untrusted text (learned rules, check output,
-//! learn evidence) is fenced as data; `hx` comes only from the kernel.
+//! learn evidence) is fenced as data; `hx` and `methods` (owner-enabled method cards) come only from
+//! the kernel.
 
 /// Every variable a template may use.
 pub const VARS: &[&str] = &[
@@ -22,10 +23,13 @@ pub const VARS: &[&str] = &[
     "rereview",
     "evidence",
     "hx",
+    "methods",
+    "knowledge",
+    "wiki_task",
 ];
 
 /// Variables only the kernel sets.
-pub const KERNEL_VARS: &[&str] = &["hx"];
+pub const KERNEL_VARS: &[&str] = &["hx", "methods", "knowledge", "wiki_task"];
 
 fn fence_title(name: &str) -> Option<&'static str> {
     match name {

@@ -33,6 +33,25 @@ pub struct RunMeta {
     /// Risky units and why, for the PR, the summary and the labels.
     #[serde(default)]
     pub risky: Vec<(String, String)>,
+    /// A bugfix's repro or a refactor's pin, and whether the kernel saw it hold (design v2 §4.1).
+    #[serde(default)]
+    pub proof: Option<ProofMeta>,
+    /// A perf task's bench: the tree its final median beat the base at, if any.
+    #[serde(default)]
+    pub bench: Option<BenchMeta>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct BenchMeta {
+    pub check: String,
+    pub held_at: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct ProofMeta {
+    pub check: String,
+    pub must_fail: bool,
+    pub held: Option<bool>,
 }
 
 pub fn random_hex(bytes: usize) -> Result<String, String> {
@@ -233,6 +252,11 @@ mod tests {
         let meta = RunMeta {
             run: "r-1".into(),
             task_id: "T-1".into(),
+            proof: Some(ProofMeta {
+                check: "test".into(),
+                must_fail: true,
+                held: Some(true),
+            }),
             ..RunMeta::default()
         };
         let c = CheckResult::new("test", "npm test", 0, "ok", "tree1", "check:L1");

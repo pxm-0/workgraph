@@ -215,6 +215,28 @@ pub fn persist(ctx: &RunCtx, dirs: &Dirs, ran: &driver::Ran) -> Result<(), Strin
         decided: k.decided.clone(),
         tainted: k.tainted,
         risky: k.risky.clone(),
+        proof: k.proof().map(|(p, must_fail)| tokens_store::ProofMeta {
+            check: p.check.clone(),
+            must_fail,
+            held: k.proof_held,
+        }),
+        bench: k
+            .reading
+            .as_ref()
+            .filter(|r| r.playbook == wg_factory::api::Playbook::Perf)
+            .map(|_| tokens_store::BenchMeta {
+                check: k
+                    .bench
+                    .as_ref()
+                    .map(|b| b.check.clone())
+                    .unwrap_or_default(),
+                held_at: k.bench.as_ref().and_then(|b| {
+                    b.last
+                        .as_ref()
+                        .map(|(t, _)| t.clone())
+                        .filter(|t| b.held_at(t))
+                }),
+            }),
     };
     let key = tokens_store::key(&dirs.key())?;
     tokens_store::save(

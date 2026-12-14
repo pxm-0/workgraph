@@ -167,12 +167,12 @@ fn a_run_reaches_ready_for_review_and_finalize_run_passes_the_verification_gate(
         .iter()
         .all(|l| l["provider"] == "subscription" && l["model_id"].is_string()));
 
-    // Memory moved out of the repo: imported once, then saved by Rust as valid v1.
+    // Memory moved out of the repo: imported once, straight into the wiki (design v2 §7), then
+    // saved by Rust; it reads back as valid v1.
     let slug = wg::git::slug(&t.repo);
-    let mem: Value = serde_json::from_str(
-        &fs::read_to_string(t.home.join(format!(".workgraph/memory/{slug}.json"))).unwrap(),
-    )
-    .unwrap();
+    let json = t.home.join(format!(".workgraph/memory/{slug}.json"));
+    assert!(wg::wiki::exists(&wg::wiki::dir_for(&json)));
+    let mem: Value = wg::memory_store::read_value(&json).expect("the memory wiki reads back");
     assert_eq!(wg::memory::validate(&mem), Ok(()));
     assert_eq!(mem["runs"], 4, "the imported 3 runs plus this one");
     assert_eq!(mem["rules"][0]["id"], "r1");

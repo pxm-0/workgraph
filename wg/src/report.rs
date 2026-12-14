@@ -50,6 +50,12 @@ pub fn output(ctx: &RunCtx, ran: &Ran) -> Result<Value, String> {
         "taskId": k.task_id(),
         "initialized": reading.is_some_and(|r| r.initialized) || k.initializing,
         "risk": reading.map(|r| r.risk.name()),
+        "playbook": reading.map(|r| r.playbook.name()),
+        "bench": k.bench.as_ref().map(|b| json!({ "check": b.check, "runs": b.runs, "better": b.better,
+            "base": b.base, "final": b.last.as_ref().map(|(_, m)| m), "gain": b.gain(),
+            "minGain": b.min_gain, "error": b.error })),
+        "proof": k.proof().map(|(p, must_fail)| json!({ "unit": p.unit, "check": p.check,
+            "mustFail": must_fail, "held": k.proof_held })),
         "challengeAdded": k.challenge_added.iter().map(|a| json!({ "id": a.id, "kind": a.kind, "summary": a.summary })).collect::<Vec<_>>(),
     });
     let next = match &ran.end {
@@ -124,6 +130,15 @@ pub fn output(ctx: &RunCtx, ran: &Ran) -> Result<Value, String> {
             .collect::<Vec<_>>()),
     );
     o.insert("checksAlreadyFailing".into(), json!(k.left_out));
+    o.insert("reviewRepros".into(), json!(k.review_repros));
+    o.insert(
+        "fixLadder".into(),
+        json!(k
+            .ladder
+            .iter()
+            .map(|(sig, why)| json!({ "sig": sig, "why": why }))
+            .collect::<Vec<_>>()),
+    );
     o.insert("memorySaved".into(), json!(ran.memory_saved));
     o.insert(
         "rulesRejected".into(),

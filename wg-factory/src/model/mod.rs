@@ -88,6 +88,10 @@ pub enum Phase {
     ReviewFixing {
         round: u32,
     },
+    /// The proof check's one run with only the proof unit built (layer `layer`, design v2 §4.1).
+    Proving {
+        layer: usize,
+    },
     ReviewChecking {
         round: u32,
     },
@@ -182,6 +186,8 @@ pub struct RunState {
     pub built: Vec<Unit>,
     pub changed: Vec<String>,
     pub stopped: bool,
+    /// Whether the Reading's proof held: `None` until its check ran.
+    pub proof_held: Option<bool>,
     pub review: Option<Review>,
     pub review_fixes: Vec<ReviewFixRecord>,
     pub proposals: Vec<Proposal>,
@@ -190,6 +196,12 @@ pub struct RunState {
 impl RunState {
     pub fn unit(&self, id: &str) -> Option<&Unit> {
         self.units.iter().find(|u| u.id == id)
+    }
+
+    /// The Reading's proof and whether its check must fail (a repro) or pass (a pin).
+    pub fn proof(&self) -> Option<(&crate::api::Proof, bool)> {
+        let r = self.reading.as_ref()?;
+        Some((r.proof.as_ref()?, r.playbook.proof_must_fail()?))
     }
 
     pub fn pipeline(&self) -> &PipelineDef {

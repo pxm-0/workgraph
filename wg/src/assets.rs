@@ -20,6 +20,8 @@ const MAX_FILE: u64 = 64 * 1024;
 pub struct Assets {
     prompts: BTreeMap<String, String>,
     pipelines: BTreeMap<String, String>,
+    /// Method cards (design v2 §2), by name.
+    methods: BTreeMap<String, String>,
 }
 
 fn table(t: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -75,10 +77,12 @@ impl Assets {
         Assets {
             prompts: table(PROMPTS),
             pipelines: table(PIPELINES),
+            methods: table(METHODS),
         }
     }
 
-    /// These assets with `<dir>/prompts/*.md` and `<dir>/pipelines/*.toml` added or replaced.
+    /// These assets with `<dir>/prompts/*.md`, `<dir>/prompts/methods/*.md` and
+    /// `<dir>/pipelines/*.toml` added or replaced.
     pub fn overlay(&self, dir: &Path) -> Result<Assets, String> {
         let pipelines = read_dir(dir, "pipelines", "toml")?;
         if pipelines.contains_key("self") {
@@ -87,6 +91,7 @@ impl Assets {
         let mut next = self.clone();
         next.prompts.extend(read_dir(dir, "prompts", "md")?);
         next.pipelines.extend(pipelines);
+        next.methods.extend(read_dir(dir, "prompts/methods", "md")?);
         Ok(next)
     }
 
@@ -98,6 +103,11 @@ impl Assets {
         self.pipelines.get(name).map(String::as_str)
     }
 
+    /// Method card texts by name.
+    pub fn methods(&self) -> &BTreeMap<String, String> {
+        &self.methods
+    }
+
     pub fn prompts(&self) -> impl Iterator<Item = (&str, &str)> {
         self.prompts.iter().map(|(n, t)| (n.as_str(), t.as_str()))
     }
@@ -106,7 +116,11 @@ impl Assets {
     pub fn hash(&self) -> String {
         let mut h = Sha256::new();
         h.update(PREAMBLE);
-        for (kind, set) in [("p", &self.prompts), ("l", &self.pipelines)] {
+        for (kind, set) in [
+            ("p", &self.prompts),
+            ("l", &self.pipelines),
+            ("m", &self.methods),
+        ] {
             for (n, t) in set {
                 h.update(kind);
                 h.update(n);
@@ -151,6 +165,20 @@ mod tests {
         );
         assert_eq!(a.pipeline("dev"), Some(DEV_PIPELINE));
         assert!(a.prompt("_preamble").is_none());
+        let cards: Vec<&String> = a.methods().keys().collect();
+        assert_eq!(
+            cards,
+            names("prompts/methods", "md").iter().collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn every_compiled_method_card_parses_and_passes_the_card_lint() {
+        for (n, t) in Assets::compiled().methods() {
+            assert!(name_ok(n), "{n}: not an asset name");
+            let f = crate::methods::lint(n, t);
+            assert!(f.is_empty(), "{f:?}");
+        }
     }
 
     #[test]
@@ -161,11 +189,14 @@ mod tests {
         std::fs::create_dir_all(dir.join("pipelines")).unwrap();
         std::fs::write(dir.join("prompts/new-stage.md"), "Look at {{task}}").unwrap();
         std::fs::write(dir.join("prompts/review.md"), "replaced").unwrap();
+        std::fs::create_dir_all(dir.join("prompts/methods")).unwrap();
+        std::fs::write(dir.join("prompts/methods/new-card.md"), "card").unwrap();
         std::fs::write(dir.join("prompts/notes.txt"), "ignored").unwrap();
         let base = Assets::compiled();
         let a = base.overlay(&dir).unwrap();
         assert_eq!(a.prompt("new-stage"), Some("Look at {{task}}"));
         assert_eq!(a.prompt("review"), Some("replaced"));
+        assert_eq!(a.methods()["new-card"], "card");
         assert_ne!(a.hash(), base.hash());
         assert_eq!(base.overlay(&dir.join("absent")).unwrap(), base);
         std::fs::write(dir.join("pipelines/self.toml"), "").unwrap();

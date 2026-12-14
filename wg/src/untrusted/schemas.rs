@@ -39,6 +39,8 @@ pub fn schema(id: SchemaId) -> Value {
         SchemaId::Reading => obj(
             json!({
                 "branch": s(), "note": s(), "taskId": s(), "initialized": b, "risk": severity(),
+                "playbook": { "type": "string", "enum": ["feature", "bugfix", "refactor", "perf"] },
+                "proof": obj(json!({ "unit": s(), "check": s() }), &["unit", "check"]),
                 "checks": list(obj(json!({ "name": s(), "command": s() }), &["name", "command"])),
                 "criteria": list(obj(json!({ "id": s(), "text": s() }), &["id", "text"])),
                 "units": list(obj(
@@ -77,7 +79,9 @@ pub fn schema(id: SchemaId) -> Value {
                     &["id", "status"],
                 )),
                 "findings": list(obj(
-                    json!({ "id": s(), "severity": severity(), "file": s(), "summary": s() }),
+                    json!({ "id": s(), "severity": severity(), "file": s(), "summary": s(),
+                            "repro": obj(json!({ "command": s(), "output": s(), "expected": s() }),
+                                         &["command", "output", "expected"]) }),
                     &["id", "severity", "summary"],
                 )),
             }),
@@ -91,8 +95,15 @@ pub fn schema(id: SchemaId) -> Value {
                 )),
                 "proposals": list(obj(
                     json!({ "category": { "type": "string", "enum": ["automated-check", "coding-standard", "navigation", "haruspex-profile", "factory"] },
-                            "proposal": s(), "evidence": s(), "sig": s(), "checkName": s() }),
+                            "proposal": s(), "evidence": s(), "sig": s(), "checkName": s(),
+                            "level": { "type": "string", "enum": ["architecture", "type", "lint", "test", "doc"] } }),
                     &["category", "proposal", "evidence"],
+                )),
+                "wiki": list(obj(
+                    json!({ "op": { "type": "string", "enum": ["create", "replace", "append"] },
+                            "page": s(), "paths": { "type": "array", "items": s() },
+                            "sources": { "type": "array", "items": s() }, "body": s() }),
+                    &["op", "page", "paths", "sources", "body"],
                 )),
             }),
             &["rules", "proposals"],

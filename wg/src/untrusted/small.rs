@@ -4,7 +4,10 @@ use super::{escalation, from_value, Ctx, WireEscalation};
 use crate::ids::one_line;
 use serde::Deserialize;
 use serde_json::Value;
-use wg_factory::api::{Added, Assign, Challenge, Learn, Proposal, RuleDraft, Scope, Work};
+use wg_factory::api::{
+    Added, Assign, Challenge, FixLevel, KnowledgeEdit, KnowledgeOp, Learn, Proposal, RuleDraft,
+    Scope, Work,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -95,6 +98,47 @@ pub fn work(v: &Value) -> Result<Work, String> {
 struct WireLearn {
     rules: Vec<WireRule>,
     proposals: Vec<WireProposal>,
+    #[serde(default)]
+    wiki: Vec<WireKnowledge>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireKnowledge {
+    op: String,
+    page: String,
+    paths: Vec<String>,
+    sources: Vec<String>,
+    body: String,
+}
+
+/// Knowledge edits, by shape only; the kernel checks them against the repo (design v2 §7.5).
+fn knowledge(w: Vec<WireKnowledge>) -> Result<Vec<KnowledgeEdit>, String> {
+    use crate::wiki::knowledge::{shape, MAX_EDITS};
+    if w.len() > MAX_EDITS {
+        return Err(format!("at most {MAX_EDITS} wiki edits"));
+    }
+    let edits = w
+        .into_iter()
+        .map(|k| {
+            let op = match k.op.as_str() {
+                "create" => KnowledgeOp::Create,
+                "replace" => KnowledgeOp::Replace,
+                "append" => KnowledgeOp::Append,
+                _ => return Err("a wiki edit has an unknown op".to_string()),
+            };
+            let e = KnowledgeEdit {
+                op,
+                page: k.page,
+                paths: k.paths,
+                sources: k.sources,
+                body: k.body,
+            };
+            shape(&e).map(|()| e)
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    super::unique(edits.iter().map(|e| e.page.as_str()), "wiki page")?;
+    Ok(edits)
 }
 
 #[derive(Deserialize)]
@@ -115,6 +159,8 @@ struct WireProposal {
     sig: Option<String>,
     #[serde(default, rename = "checkName")]
     check_name: Option<String>,
+    #[serde(default)]
+    level: Option<String>,
 }
 
 /// The retro categories, plus `factory` (something workgraph itself did badly, design §10.4):
@@ -179,7 +225,19 @@ pub fn learn(v: &Value, ctx: &Ctx) -> Result<Learn, String> {
                     )
                 }
             }
+            // An automated check is enforced by a tool, so it is never `doc`; unlabelled, it is a
+            // lint and anything else is prose.
+            let level = match p.level.as_deref() {
+                None if p.category == "automated-check" => FixLevel::Lint,
+                None => FixLevel::Doc,
+                Some(l) => FixLevel::parse(l)
+                    .ok_or_else(|| "a proposal has an unknown fix level".to_string())?,
+            };
+            if p.category == "automated-check" && level == FixLevel::Doc {
+                return Err("an automated-check proposal cannot be doc level".to_string());
+            }
             Ok(Proposal {
+                level,
                 category: p.category,
                 proposal: one_line(&p.proposal, 1000),
                 evidence: one_line(&p.evidence, 1000),
@@ -188,7 +246,12 @@ pub fn learn(v: &Value, ctx: &Ctx) -> Result<Learn, String> {
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(Learn { rules, proposals })
+    let wiki = knowledge(w.wiki)?;
+    Ok(Learn {
+        rules,
+        proposals,
+        wiki,
+    })
 }
 
 #[cfg(test)]
@@ -225,6 +288,40 @@ mod tests {
             None
         );
         assert!(work(&json!({ "summary": "s", "x": 1 })).is_err());
+    }
+
+    #[test]
+    fn learn_wiki_edits_are_checked_for_shape() {
+        let edit = |op: &str, page: &str| json!({ "op": op, "page": page, "paths": ["src"], "sources": ["run:r-1"], "body": "Facts." });
+        let with = |wiki: Value| json!({ "rules": [], "proposals": [], "wiki": wiki });
+        let ok = learn(
+            &with(json!([
+                edit("create", "map/api"),
+                edit("append", "concept/x")
+            ])),
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(ok.wiki.len(), 2);
+        assert_eq!(ok.wiki[1].op, KnowledgeOp::Append);
+        assert!(learn(&json!({ "rules": [], "proposals": [] }), &ctx())
+            .unwrap()
+            .wiki
+            .is_empty());
+        let six: Vec<Value> = (0..6)
+            .map(|i| edit("create", &format!("map/p{i}")))
+            .collect();
+        for bad in [
+            with(json!([edit("delete", "map/api")])),
+            with(json!([edit("create", "rules/active/r1")])),
+            with(json!([
+                edit("create", "map/api"),
+                edit("replace", "map/api")
+            ])),
+            with(Value::Array(six)),
+        ] {
+            assert!(learn(&bad, &ctx()).is_err(), "{bad}");
+        }
     }
 
     #[test]
@@ -277,5 +374,37 @@ mod tests {
         assert!(learn(&bad_name, &ctx()).unwrap_err().contains("check name"));
         let unknown = json!({ "rules": [], "proposals": [prop("automated-check", "other")] });
         assert!(learn(&unknown, &ctx()).unwrap_err().contains("did not fix"));
+    }
+
+    #[test]
+    fn a_proposal_carries_a_fix_level_and_a_check_is_never_doc() {
+        let level = |c: &str, l: Option<&str>| {
+            let mut p = json!({ "category": c, "proposal": "p", "evidence": "e" });
+            if let Some(l) = l {
+                p["level"] = json!(l);
+            }
+            learn(&json!({ "rules": [], "proposals": [p] }), &ctx())
+        };
+        assert_eq!(
+            level("automated-check", None).unwrap().proposals[0].level,
+            FixLevel::Lint
+        );
+        assert_eq!(
+            level("navigation", None).unwrap().proposals[0].level,
+            FixLevel::Doc
+        );
+        assert_eq!(
+            level("coding-standard", Some("architecture"))
+                .unwrap()
+                .proposals[0]
+                .level,
+            FixLevel::Architecture
+        );
+        assert!(level("automated-check", Some("doc"))
+            .unwrap_err()
+            .contains("cannot be doc"));
+        assert!(level("navigation", Some("vibes"))
+            .unwrap_err()
+            .contains("unknown fix level"));
     }
 }

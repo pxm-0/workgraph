@@ -23,13 +23,17 @@ pub fn config(args: &[String]) -> Result<Value, String> {
 /// so the owner's file keeps its comments and history.
 fn allow_check(args: &[String]) -> Result<Value, String> {
     let a = parse(args, &[])?;
-    a.only(&["repo", "name", "cmd", "factory-cmd"])?;
+    a.only(&["repo", "name", "cmd", "factory-cmd", "kind"])?;
     let entry = CheckEntry {
         repo: a.need("repo")?.to_string(),
         name: a.need("name")?.to_string(),
         project: a.need("cmd")?.to_string(),
         factory: a.need("factory-cmd")?.to_string(),
+        kind: a.get("kind").map(str::to_string),
     };
+    if entry.kind.as_deref().is_some_and(|k| k != "bench") {
+        return Err("--kind must be bench".into());
+    }
     let dirs = Dirs::from_env()?;
     let path = dirs.config();
     let existing = match std::fs::read_to_string(&path) {
@@ -108,6 +112,46 @@ pub fn memory(args: &[String]) -> Result<Value, String> {
     let dirs = Dirs::from_env()?;
     let target = dirs.memory(&git::slug(&repo));
     memory_store::import(&repo.join(".claude/work-memory.json"), &target)
+}
+
+/// `wg wiki lint`: every repo's memory wiki, checked mechanically (design v2 §7.6).
+pub fn wiki(args: &[String]) -> Result<Value, String> {
+    if args.first().map(String::as_str) != Some("lint") || args.len() != 1 {
+        return Err("usage: wg wiki lint".into());
+    }
+    let dirs = Dirs::from_env()?;
+    let cfg = crate::config::load(&dirs.config())?;
+    lint_all(&dirs.memory_root(), &cfg)
+}
+
+/// One entry per wiki under `root`: its repo and its problems.
+pub fn lint_all(root: &std::path::Path, cfg: &crate::config::Config) -> Result<Value, String> {
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({ "wikis": [] })),
+        Err(e) => return Err(format!("cannot list {}: {e}", root.display())),
+    };
+    let mut dirs: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| crate::wiki::exists(p))
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        let slug = d
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let repo = git::repo_name(&slug);
+        let approved: Vec<String> = cfg
+            .checks
+            .iter()
+            .filter(|c| c.repo == repo)
+            .map(|c| c.name.clone())
+            .collect();
+        out.push(json!({ "repo": repo, "problems": crate::wiki::lint::lint(&d, &approved)? }));
+    }
+    Ok(json!({ "wikis": out }))
 }
 
 /// `wg auth key <provider>`: the key on stdout and nowhere else (D5). Its errors go to stderr.

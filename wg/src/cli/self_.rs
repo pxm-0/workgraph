@@ -216,17 +216,22 @@ pub fn eval(args: &[String]) -> Result<Value, String> {
                 }
                 _ => {
                     let a = parse(rest, &[])?;
-                    a.only(&["fixture", "arm", "overlay", "tag"])?;
+                    a.only(&["fixture", "arm", "overlay", "tag", "methods"])?;
                     let arm = a.need("arm")?;
                     if !["base", "candidate"].contains(&arm) {
                         return Err("--arm is base or candidate".into());
                     }
                     let tag = a.need("tag")?;
                     crate::ids::gh_label(tag).map_err(|_| "--tag is a short lowercase name".to_string())?;
+                    // A card A/B (design v2 §8): the same fixture with this arm's own [methods].
+                    let mut cfg = cfg;
+                    if let Some(m) = a.get("methods") {
+                        cfg.methods = crate::methods::parse_flag(m)?;
+                    }
                     eval_store::arm(&dirs, &cfg, Path::new(a.need("fixture")?), arm, a.get("overlay").map(Path::new), tag)
                 }
             }
         }
-        _ => Err("usage: wg eval replay [--cases DIR --manifest F] | live --pr N | capture --pr URL [--expect done|needs_decision]".into()),
+        _ => Err("usage: wg eval replay [--cases DIR --manifest F] | live --pr N | capture --pr URL [--expect done|needs_decision] | arm --fixture D --arm base|candidate --tag T [--overlay O] [--methods role=card,card;role=card]".into()),
     }
 }

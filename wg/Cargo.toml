@@ -32,6 +32,10 @@ name = "flow"
 path = "tests/flow.rs"
 
 [[test]]
+name = "methods_flow"
+path = "tests/methods_flow.rs"
+
+[[test]]
 name = "hostile"
 path = "tests/hostile.rs"
 
@@ -122,3 +126,15 @@ path = "tests/self_update.rs"
 [[test]]
 name = "eval_arm"
 path = "tests/eval_arm.rs"
+
+[[test]]
+name = "proof_flow"
+path = "tests/proof_flow.rs"
+
+[[test]]
+name = "ladder_flow"
+path = "tests/ladder_flow.rs"
+
+[[test]]
+name = "wiki_flow"
+path = "tests/wiki_flow.rs"

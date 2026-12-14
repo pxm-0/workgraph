@@ -1,6 +1,8 @@
-//! Memory outside every worktree: `~/.workgraph/memory/<owner>__<repo>.json` (design §10.1). The
-//! v1 format and validator are unchanged; a lock file keeps two runs from losing updates; a corrupt
-//! file is never overwritten, and the run then does not learn.
+//! Memory outside every worktree (design §10.1), stored since v2 as a wiki of pages in
+//! `~/.workgraph/memory/<owner>__<repo>/` (design v2 §7), migrated from the v1 file
+//! `<owner>__<repo>.json` on the first save. The v1 value and validator are unchanged; a lock file
+//! keeps two runs from losing updates; a corrupt file or page is never overwritten, and the run
+//! then does not learn.
 
 use crate::engine::convert::{memory_from, memory_to};
 use crate::memory::validate;
@@ -19,7 +21,55 @@ pub struct Loaded {
     pub warnings: Vec<String>,
 }
 
+/// The v1 value from the wiki (or, before migration, the JSON file), for readers outside a run.
+pub fn read_value(path: &Path) -> Option<Value> {
+    let dir = crate::wiki::dir_for(path);
+    if crate::wiki::exists(&dir) {
+        return crate::wiki::read(&dir).ok().map(|r| r.value);
+    }
+    serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()
+}
+
+/// From the wiki when it exists (design v2 §7.3), else from the v1 file it replaces.
 pub fn load(path: &Path) -> Loaded {
+    let dir = crate::wiki::dir_for(path);
+    if crate::wiki::exists(&dir) {
+        return match crate::wiki::read(&dir) {
+            Ok(r) => {
+                let (memory, dropped) = memory_from(&r.value);
+                let mut warnings: Vec<String> = r
+                    .quarantined
+                    .iter()
+                    .map(|(p, why)| format!("quarantined {p} in {}: {why}", dir.display()))
+                    .collect();
+                if dropped > 0 {
+                    warnings.push(format!("ignored {dropped} malformed rule(s) in {}", dir.display()));
+                }
+                Loaded {
+                    memory,
+                    can_save: true,
+                    raw_models: r.value["models"].clone(),
+                    warnings,
+                }
+            }
+            Err(e) => Loaded {
+                memory: Memory {
+                    next_id: 1,
+                    ..Memory::default()
+                },
+                can_save: false,
+                raw_models: Value::Null,
+                warnings: vec![format!(
+                    "the memory wiki {} cannot be read ({e}); left untouched, this run will not learn",
+                    dir.display()
+                )],
+            },
+        };
+    }
+    load_v1(path)
+}
+
+fn load_v1(path: &Path) -> Loaded {
     let empty = |can_save, warnings| Loaded {
         memory: Memory {
             next_id: 1,
@@ -110,6 +160,25 @@ impl Drop for Lock {
 /// Validates against v1 and the rule sanitizer, keeps a `.bak`, replaces atomically. Returns the
 /// rejected rules as `(id, reason)`; they are reported, never saved.
 pub fn save(path: &Path, m: &Memory, raw_models: &Value) -> Result<Vec<(String, String)>, String> {
+    save_with(path, m, raw_models, &[], "").map(|s| s.rejected)
+}
+
+/// What a save kept out: rules the sanitizer rejected, and knowledge edits the wiki's state
+/// refused.
+#[derive(Debug, Default)]
+pub struct Saved {
+    pub rejected: Vec<(String, String)>,
+    pub refused: Vec<(String, String)>,
+}
+
+/// [`save`], with admitted knowledge edits written in the same commit (design v2 §7.5).
+pub fn save_with(
+    path: &Path,
+    m: &Memory,
+    raw_models: &Value,
+    knowledge: &[wg_factory::api::KnowledgeEdit],
+    head: &str,
+) -> Result<Saved, String> {
     let mut rejected = Vec::new();
     let mut kept = Memory {
         rules: Vec::new(),
@@ -123,33 +192,30 @@ pub fn save(path: &Path, m: &Memory, raw_models: &Value) -> Result<Vec<(String, 
     }
     let v = memory_to(&kept, raw_models);
     validate(&v)?;
-    if let Ok(existing) = std::fs::read_to_string(path) {
-        serde_json::from_str::<Value>(&existing).map_err(|e| {
-            format!(
-                "{} exists but is not valid JSON ({e}); left untouched",
-                path.display()
-            )
-        })?;
-        std::fs::write(path.with_extension("json.bak"), &existing)
-            .map_err(|e| format!("cannot write the backup: {e}"))?;
+    let dir = crate::wiki::dir_for(path);
+    if !crate::wiki::exists(&dir) {
+        if let Ok(existing) = std::fs::read_to_string(path) {
+            serde_json::from_str::<Value>(&existing).map_err(|e| {
+                format!(
+                    "{} exists but is not valid JSON ({e}); left untouched",
+                    path.display()
+                )
+            })?;
+        }
     }
-    if let Some(dir) = path.parent() {
-        crate::state_dirs::private_dir(dir)?;
+    let refused = crate::wiki::write_with(&dir, &v, knowledge, head)?;
+    // Migrated once: the v1 file stays beside the wiki under a name no load reads.
+    if path.exists() {
+        std::fs::rename(path, path.with_extension("v1.json"))
+            .map_err(|e| format!("cannot rename {}: {e}", path.display()))?;
     }
-    let tmp = path.with_extension(format!("tmp.{}", std::process::id()));
-    std::fs::write(
-        &tmp,
-        serde_json::to_string_pretty(&v).expect("Value serializes") + "\n",
-    )
-    .map_err(|e| format!("cannot write {}: {e}", tmp.display()))?;
-    std::fs::rename(&tmp, path).map_err(|e| format!("cannot replace {}: {e}", path.display()))?;
-    Ok(rejected)
+    Ok(Saved { rejected, refused })
 }
 
 /// `wg memory import`: copies a repo's `.claude/work-memory.json` once, if it passes v1 and no
 /// memory exists yet at the new location. The old file stays in place.
 pub fn import(legacy: &Path, target: &Path) -> Result<Value, String> {
-    if target.exists() {
+    if target.exists() || crate::wiki::exists(&crate::wiki::dir_for(target)) {
         return Ok(
             serde_json::json!({ "imported": false, "reason": "memory already exists", "path": target }),
         );
@@ -199,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn save_sanitizes_rules_and_keeps_a_backup() {
+    fn save_sanitizes_rules_and_migrates_the_v1_file_to_the_wiki() {
         let d = dir("save");
         let p = d.join("m.json");
         std::fs::write(&p, r#"{"version":1,"runs":1,"nextId":3,"checks":[],"rules":[
@@ -209,10 +275,17 @@ mod tests {
         let rejected = save(&p, &l.memory, &l.raw_models).unwrap();
         assert_eq!(rejected.len(), 1);
         assert_eq!(rejected[0].0, "r2");
-        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let saved = read_value(&p).unwrap();
         assert_eq!(saved["rules"].as_array().unwrap().len(), 1);
         assert!(validate(&saved).is_ok());
-        assert!(p.with_extension("json.bak").exists());
+        assert!(!p.exists(), "the v1 file is renamed once the wiki holds it");
+        assert!(p.with_extension("v1.json").exists());
+        assert!(crate::wiki::exists(&crate::wiki::dir_for(&p)));
+        let again = load(&p);
+        assert!(
+            again.can_save && again.memory.rules.len() == 1,
+            "later loads read the wiki"
+        );
     }
 
     #[test]

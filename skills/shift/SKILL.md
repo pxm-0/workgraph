@@ -18,7 +18,9 @@ means it refused: show it and stop.
 
 1. `<wg> shift status`. If `running` is set, a shift is still working: say so and stop. If `stop`
    is true, mention the STOP file (`~/.workgraph/STOP`); the owner removes it.
-2. `<wg> shift report` (the latest) and read `report.json` next to the `report` path it prints.
+2. `<wg> shift report` (the latest) and read `report.json` next to the `report` path it prints. Its
+   journal's `wiki_lint` entry lists problems in each repo's memory wiki
+   (`~/.workgraph/memory/<owner>__<repo>/`); mention any, and `<wg> wiki lint` rechecks them.
    Walk **Needs you** in this order, one item at a time:
    - **Incidents.** What tripped, in which task (`repo#issue`, `run`), from `reason`. Say plainly
      that an agent tried something its role forbids, the shift stopped, and the worktree was kept

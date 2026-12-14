@@ -176,17 +176,22 @@ pub fn agent_vars(state: &RunState, problem: &str, run: u32) -> Vars {
     ]
 }
 
+/// A finding's repro, as the fixer sees it. The kernel passes on only repros its rerun proved.
+fn repro_lines(f: &Finding) -> String {
+    f.repro.as_ref().map_or(String::new(), |r| {
+        format!(
+            "\n  repro: $ {}\n  printed: {}\n  expected: {}",
+            r.command, r.output, r.expected
+        )
+    })
+}
+
 /// What a QA agent found, for the fixers and the agent's second run.
 pub fn verdict_problem(findings: &[Finding]) -> String {
     let lines: Vec<String> = findings
         .iter()
         .map(|f| {
-            let repro = f.repro.as_ref().map_or(String::new(), |r| {
-                format!(
-                    "\n  repro: $ {}\n  printed: {}\n  expected: {}",
-                    r.command, r.output, r.expected
-                )
-            });
+            let repro = repro_lines(f);
             format!(
                 "- {} [{}] {}: {}{repro}",
                 f.id,
@@ -231,11 +236,12 @@ pub fn review_problem(review: &Review) -> String {
             .filter(|f| f.severity.serious())
             .map(|f| {
                 format!(
-                    "- {} [{}] {}: {}",
+                    "- {} [{}] {}: {}{}",
                     f.id,
                     f.severity.name(),
                     f.file.as_deref().unwrap_or(""),
-                    f.summary
+                    f.summary,
+                    repro_lines(f)
                 )
             }),
     );

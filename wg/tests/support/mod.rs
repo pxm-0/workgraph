@@ -96,7 +96,13 @@ pub struct Opts {
     pub overlay: Option<PathBuf>,
     /// What `gate ready-to-release . --json` reports.
     pub release_blockers: Vec<&'static str>,
+    /// Fields merged into the Reader's reply (a playbook and its proof).
+    pub reading_extra: Value,
+    /// Runs before the driver with the repo dir and the memory path: files, git, a wiki.
+    pub setup: Option<Setup>,
 }
+
+pub type Setup = Arc<dyn Fn(&Path, &Path) + Send + Sync>;
 
 /// A fake sim sandbox: ready, or unavailable for a reason; the agent can die at a label.
 #[derive(Clone, Default)]
@@ -206,6 +212,8 @@ impl Default for Opts {
             qa_checks: vec![],
             overlay: None,
             release_blockers: vec!["Human approval for ready_to_release is pending."],
+            reading_extra: json!({}),
+            setup: None,
         }
     }
 }
@@ -307,8 +315,12 @@ impl CheckExec for FakeChecks {
         let mut seen = self.seen.lock().unwrap();
         let n = seen.entry((label.into(), cmd.into())).or_insert(0);
         *n += 1;
+        // `PASS:<output>` passes with that output (a bench printing its number).
         Ok(match (self.checker)(label, cmd, *n) {
-            Some(out) => (1, out),
+            Some(out) => match out.strip_prefix("PASS:") {
+                Some(pass) => (0, pass.to_string()),
+                None => (1, out),
+            },
             None => (0, "ok".into()),
         })
     }
@@ -532,6 +544,10 @@ pub fn run_with(o: Opts, step: Step) -> Out {
     let reading = json!({ "branch": "work/test", "taskId": "T-001", "initialized": true, "risk": "medium",
         "checks": o.checks.iter().map(|(n, c)| json!({ "name": n, "command": c })).collect::<Vec<_>>(),
         "criteria": criteria, "units": units, "escalations": o.escalations });
+    let mut reading = reading;
+    for (k, v) in o.reading_extra.as_object().cloned().unwrap_or_default() {
+        reading[k] = v;
+    }
     let (challenge, review, innocent, answer) = (
         o.challenge.clone(),
         o.review.clone(),
@@ -633,6 +649,9 @@ pub fn run_with(o: Opts, step: Step) -> Out {
         std::fs::create_dir_all(memory_path.parent().unwrap()).unwrap();
         std::fs::write(&memory_path, m).unwrap();
     }
+    if let Some(setup) = &o.setup {
+        setup(&repo, &memory_path);
+    }
     let ctx = RunCtx {
         ports: Ports {
             proc: &proc,
@@ -715,7 +734,7 @@ pub fn run_with(o: Opts, step: Step) -> Out {
         .map(|e| e["label"].as_str().unwrap().to_string())
         .collect();
     let saved = if result["memorySaved"] == true {
-        Some(serde_json::from_str(&std::fs::read_to_string(&memory_path).unwrap()).unwrap())
+        Some(wg::memory_store::read_value(&memory_path).expect("saved memory reads back"))
     } else {
         None
     };

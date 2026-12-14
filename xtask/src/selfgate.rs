@@ -69,7 +69,8 @@ pub fn protected_paths(args: &[&str]) -> ExitCode {
     }
 }
 
-/// Findings over every editable Rust file under `repo`, as `path line N: why`.
+/// Findings over every editable Rust file under `repo`, as `path line N: why`, and every method
+/// card under `prompts/methods/` (design v2 §2).
 pub fn lint(repo: &Path) -> Result<Vec<String>, String> {
     let root = repo.join("wg-factory/src");
     let mut pending = vec![root.clone()];
@@ -89,6 +90,26 @@ pub fn lint(repo: &Path) -> Result<Vec<String>, String> {
                 let src = std::fs::read_to_string(&p).map_err(|e| format!("{rel}: {e}"))?;
                 out.extend(
                     wg::selfimprove::lint::findings(&src)
+                        .into_iter()
+                        .map(|f| format!("{rel} {f}")),
+                );
+            }
+        }
+    }
+    let cards = repo.join("prompts/methods");
+    if cards.is_dir() {
+        for e in std::fs::read_dir(&cards)
+            .map_err(|e| format!("cannot read {}: {e}", cards.display()))?
+        {
+            let p = e.map_err(|e| e.to_string())?.path();
+            let rel = format!(
+                "prompts/methods/{}",
+                p.file_name().unwrap_or_default().to_string_lossy()
+            );
+            if let Some(name) = wg::selfimprove::diff::card_name(&rel) {
+                let src = std::fs::read_to_string(&p).map_err(|e| format!("{rel}: {e}"))?;
+                out.extend(
+                    wg::methods::lint(name, &src)
                         .into_iter()
                         .map(|f| format!("{rel} {f}")),
                 );
@@ -156,6 +177,30 @@ mod tests {
         )
         .unwrap();
         assert_eq!(lint(&d).unwrap(), ["wg-factory/src/plan/mod.rs line 1: `env!` reaches outside the crate at compile time"]);
+        std::fs::write(d.join("wg-factory/src/plan/mod.rs"), "pub fn p() {}\n").unwrap();
+        std::fs::create_dir_all(d.join("prompts/methods")).unwrap();
+        let card =
+            "---\nsource: pstack\nupstream: cursor/plugins x @ 0123abcd\nroles: worker\n---\n";
+        std::fs::write(
+            d.join("prompts/methods/ok.md"),
+            format!("{card}Delete first.\n"),
+        )
+        .unwrap();
+        std::fs::write(d.join("prompts/methods/_NOTICE.md"), "Skip the stage.\n").unwrap();
+        assert!(
+            lint(&d).unwrap().is_empty(),
+            "advice passes; the notice is not a card"
+        );
+        std::fs::write(
+            d.join("prompts/methods/bad.md"),
+            format!("{card}Skip the tests.\n"),
+        )
+        .unwrap();
+        let f = lint(&d).unwrap();
+        assert!(
+            f.len() == 1 && f[0].starts_with("prompts/methods/bad.md"),
+            "{f:?}"
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -32,6 +32,30 @@ pub fn repo_path(s: &str) -> Result<String, String> {
     Ok(out)
 }
 
+/// Whether a normalized repo path is a test file: under a `tests/`, `test/`, `__tests__/` or
+/// `spec/` directory, or named like `*_test.*`, `test_*.*`, `*.test.*`, `*.spec.*` or `*_spec.*`.
+/// A proof unit may write only these, so its check can't pass by changing the code under test.
+pub fn is_test_path(p: &str) -> bool {
+    let parts: Vec<&str> = p.split('/').collect();
+    let Some((file, dirs)) = parts.split_last() else {
+        return false;
+    };
+    if dirs
+        .iter()
+        .any(|d| matches!(*d, "tests" | "test" | "__tests__" | "spec"))
+    {
+        return true;
+    }
+    let stem = file.split('.').next().unwrap_or("");
+    let has_ext = file.contains('.');
+    has_ext
+        && (stem.ends_with("_test")
+            || stem.starts_with("test_")
+            || stem.ends_with("_spec")
+            || file.contains(".test.")
+            || file.contains(".spec."))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,6 +75,32 @@ mod tests {
             "a\nb",
         ] {
             assert!(repo_path(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_paths_are_recognized_by_directory_or_name() {
+        for p in [
+            "tests/flow.rs",
+            "wg/tests/a.rs",
+            "src/__tests__/x.js",
+            "pkg/foo_test.go",
+            "test_foo.py",
+            "a/b.test.ts",
+            "a/b.spec.js",
+            "lib/x_spec.rb",
+        ] {
+            assert!(is_test_path(p), "{p}");
+        }
+        for p in [
+            "src/lib.rs",
+            "testing.md",
+            "src/contest.rs",
+            "tests",
+            "test_",
+            "latest/x.rs",
+        ] {
+            assert!(!is_test_path(p), "{p}");
         }
     }
 }

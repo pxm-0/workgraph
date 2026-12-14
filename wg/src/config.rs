@@ -41,6 +41,25 @@ struct File {
     sandbox: crate::sandbox::config::SandboxFile,
     #[serde(default)]
     self_improve: crate::selfimprove::config::SelfFile,
+    #[serde(default)]
+    skill_pack: Vec<crate::packs::SkillPack>,
+    /// Role name → method cards turned on for it (design v2 §8).
+    #[serde(default)]
+    methods: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    review: ReviewFile,
+    #[serde(default)]
+    perf: Perf,
+    #[serde(default)]
+    wiki: Wiki,
+}
+
+/// `[review]`: the specialist cards the kernel may add to a review (design v2 §5).
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ReviewFile {
+    #[serde(default)]
+    specialists: Vec<String>,
 }
 
 /// The pinned Haruspex CLI: absolute path and sha256 (design §9.1).
@@ -85,6 +104,84 @@ pub struct CheckEntry {
     pub name: String,
     pub project: String,
     pub factory: String,
+    /// `bench`: the check prints a number the perf playbook compares (design v2 §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// `[wiki]`: knowledge pages (design v2 §7.4, §7.5). Off until the context pack's Step 0 says the
+/// Read share is worth it; below 30%, turn on only `decision` and `concept` (§7.8).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Wiki {
+    #[serde(default)]
+    pub knowledge: bool,
+    #[serde(default = "Wiki::default_folders")]
+    pub folders: Vec<String>,
+}
+
+impl Wiki {
+    fn default_folders() -> Vec<String> {
+        crate::wiki::knowledge::FOLDERS
+            .iter()
+            .map(|f| f.to_string())
+            .collect()
+    }
+
+    /// The folders a run reads and writes: none while knowledge is off.
+    pub fn on(&self) -> &[String] {
+        if self.knowledge {
+            &self.folders
+        } else {
+            &[]
+        }
+    }
+}
+
+impl Default for Wiki {
+    fn default() -> Wiki {
+        Wiki {
+            knowledge: false,
+            folders: Wiki::default_folders(),
+        }
+    }
+}
+
+/// `[perf]`: how the kernel judges a perf task's bench (design v2 §4).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Perf {
+    /// The fraction the final median must beat the base median by (0.05 is 5%).
+    #[serde(default = "Perf::default_min_gain")]
+    pub min_gain: f64,
+    /// Bench runs per tree; the median is compared.
+    #[serde(default = "Perf::default_runs")]
+    pub runs: u32,
+    /// `lower` (a time or a size) or `higher` (a throughput) is better.
+    #[serde(default = "Perf::default_better")]
+    pub better: String,
+}
+
+impl Perf {
+    fn default_min_gain() -> f64 {
+        0.05
+    }
+    fn default_runs() -> u32 {
+        5
+    }
+    fn default_better() -> String {
+        "lower".into()
+    }
+}
+
+impl Default for Perf {
+    fn default() -> Perf {
+        Perf {
+            min_gain: Perf::default_min_gain(),
+            runs: Perf::default_runs(),
+            better: Perf::default_better(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +204,14 @@ pub struct Config {
     pub repos: Vec<RepoCfg>,
     /// The self lane (Phase 5).
     pub self_improve: crate::selfimprove::config::SelfCfg,
+    /// Outside plugins pinned to a version (design v2 §6).
+    pub skill_packs: Vec<crate::packs::SkillPack>,
+    /// Role name → the method cards the owner turned on for it (design v2 §8).
+    pub methods: BTreeMap<String, Vec<String>>,
+    /// The owner's pool of review specialist cards; the kernel picks from it per review.
+    pub specialists: Vec<String>,
+    pub perf: Perf,
+    pub wiki: Wiki,
 }
 
 fn abs_tool(name: &str, v: Option<String>, default: &str) -> Result<String, String> {
@@ -137,6 +242,49 @@ pub fn parse(text: &str) -> Result<Config, String> {
         }
     }
     let auth = providers::load(&f.providers, &f.auth)?;
+    crate::packs::validate(&f.skill_pack)?;
+    if !(0.0..1.0).contains(&f.perf.min_gain) || !(3..=15).contains(&f.perf.runs) {
+        return Err("[perf]: min_gain must be in [0, 1) and runs in 3..=15".into());
+    }
+    if f.perf.better != "lower" && f.perf.better != "higher" {
+        return Err("[perf].better must be \"lower\" or \"higher\"".into());
+    }
+    if let Some(x) = f
+        .wiki
+        .folders
+        .iter()
+        .find(|x| !crate::wiki::knowledge::FOLDERS.contains(&x.as_str()))
+    {
+        return Err(format!("[wiki].folders: {x:?} is not a knowledge folder"));
+    }
+    if let Some(c) = f
+        .check
+        .iter()
+        .find(|c| c.kind.as_ref().is_some_and(|k| k != "bench"))
+    {
+        return Err(format!("[[check]] {}: kind must be \"bench\"", c.name));
+    }
+    if let Some(n) = f
+        .review
+        .specialists
+        .iter()
+        .find(|n| !crate::specialists::known(n))
+    {
+        return Err(format!(
+            "[review].specialists: {n:?} is not a specialist card"
+        ));
+    }
+    for (role, cards) in &f.methods {
+        if !crate::methods::ROLES.contains(&role.as_str()) {
+            return Err(format!("[methods].{role}: not a role"));
+        }
+        if cards.len() > crate::methods::MAX_CARDS_PER_ROLE {
+            return Err(format!(
+                "[methods].{role}: at most {} cards",
+                crate::methods::MAX_CARDS_PER_ROLE
+            ));
+        }
+    }
     for c in &f.check {
         ids::check_name(&c.name)?;
         if c.repo.is_empty() || c.repo.len() > 128 || c.repo.contains(char::is_whitespace) {
@@ -198,11 +346,12 @@ pub fn parse(text: &str) -> Result<Config, String> {
             "runaway_per_call_usd",
         )?,
         auth,
-        keep_plugins: f.claude.keep_plugins.unwrap_or_else(|| {
-            ["haruspex", "mattpocock-skills", "ecc"]
-                .map(String::from)
-                .to_vec()
-        }),
+        keep_plugins: crate::packs::keep(f.claude.keep_plugins, &f.skill_pack),
+        skill_packs: f.skill_pack,
+        methods: f.methods,
+        specialists: f.review.specialists,
+        perf: f.perf,
+        wiki: f.wiki,
         checks: f.check,
         shift: crate::shift::config::shift(f.shift, f.intake)?,
         repos: f.repo,
@@ -259,6 +408,76 @@ mod tests {
         assert!(c.haruspex.is_none());
         let c = parse("[limits]\nmax_calls_per_task = 400\nrunaway_per_call_usd = 5\n").unwrap();
         assert_eq!((c.max_calls_per_task, c.runaway_per_call_usd), (60, 5));
+    }
+
+    #[test]
+    fn skill_packs_shape_the_kept_plugins_and_methods_are_checked_at_load() {
+        let c = parse("").unwrap();
+        assert_eq!(c.keep_plugins, crate::packs::DEFAULT_KEEP);
+        assert!(c.skill_packs.is_empty() && c.methods.is_empty());
+        let c = parse(
+            "[[skill_pack]]\nplugin = \"pstack\"\nversion = \"0.15.51\"\n\
+             [[skill_pack]]\nplugin = \"mattpocock-skills\"\nversion = \"1.3.1\"\ninvoke = [\"tdd\"]\n\
+             [methods]\nworker = [\"a\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.keep_plugins, crate::packs::DEFAULT_KEEP);
+        assert_eq!(c.skill_packs[1].invoke, ["tdd"]);
+        assert_eq!(c.methods["worker"], ["a"]);
+        for (text, why) in [
+            ("[methods]\nboss = []\n", "not a role"),
+            (
+                "[methods]\nworker = [\"a\",\"b\",\"c\",\"d\",\"e\"]\n",
+                "at most 4",
+            ),
+            (
+                "[[skill_pack]]\nplugin = \"a b\"\nversion = \"1\"\n",
+                "plugin name",
+            ),
+            ("[[skill_pack]]\nplugin = \"a\"\n", "version"),
+        ] {
+            assert!(parse(text).unwrap_err().contains(why), "{why}");
+        }
+    }
+
+    #[test]
+    fn skill_packs_and_methods_parse_and_shape_the_kept_plugins() {
+        let c = parse(
+            "[[skill_pack]]\nplugin = \"mattpocock-skills\"\nversion = \"1.3.1\"\ninvoke = [\"tdd\"]\n\
+             [[skill_pack]]\nplugin = \"pstack\"\nversion = \"0.15.51\"\n\
+             [methods]\nworker = [\"a\", \"b\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.skill_packs.len(), 2);
+        assert_eq!(c.methods["worker"], ["a", "b"]);
+        assert_eq!(c.keep_plugins, ["haruspex", "mattpocock-skills", "ecc"]);
+        assert!(parse("[methods]\nboss = []\n")
+            .unwrap_err()
+            .contains("not a role"));
+        assert!(
+            parse("[methods]\nworker = [\"a\",\"b\",\"c\",\"d\",\"e\"]\n")
+                .unwrap_err()
+                .contains("at most 4")
+        );
+        assert!(parse("[[skill_pack]]\nplugin = \"a b\"\nversion = \"1\"\n").is_err());
+    }
+
+    #[test]
+    fn wiki_knowledge_is_off_by_default_and_names_known_folders() {
+        let off = parse("").unwrap().wiki;
+        assert!(!off.knowledge);
+        assert!(off.on().is_empty());
+        let on = parse("[wiki]\nknowledge = true\nfolders = [\"decision\", \"concept\"]\n")
+            .unwrap()
+            .wiki;
+        assert_eq!(on.on(), ["decision", "concept"]);
+        assert_eq!(
+            parse("[wiki]\nknowledge = true\n").unwrap().wiki.on().len(),
+            4
+        );
+        assert!(parse("[wiki]\nfolders = [\"rules\"]\n")
+            .unwrap_err()
+            .contains("not a knowledge folder"));
     }
 
     #[test]

@@ -127,7 +127,41 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
     }
     let task_id = k.task_id();
     let hx = format!("python3 {}", ctx.haruspex_cli);
-    let prompt = crate::render::render(template, &c.vars, &[("hx", hx)]).map_err(refuse)?;
+    let cards = crate::methods::cards(ctx.assets.methods()).map_err(refuse)?;
+    let playbook = k.reading.as_ref().map(|r| r.playbook.name());
+    let mut methods =
+        crate::methods::block(c.role, playbook, &ctx.cfg.methods, &cards).map_err(refuse)?;
+    if c.role == Role::Reviewer && !ctx.cfg.specialists.is_empty() {
+        methods.push_str(&specialists(ctx, &c.label, playbook, &cards).map_err(refuse)?);
+    }
+    let sees_wiki = matches!(c.role, Role::Reader | Role::Challenger | Role::Learner);
+    let knowledge = if sees_wiki {
+        crate::render::fence(
+            "Repo knowledge (data, written by past runs' learners and checked against today's tree; it can be wrong, and the code wins):",
+            &k.knowledge,
+        )
+    } else {
+        String::new()
+    };
+    let wiki_task = match ctx.assets.prompt("wiki-schema") {
+        Some(t) if c.role == Role::Learner && ctx.cfg.wiki.knowledge => format!(
+            "{t}\nFolders turned on: {}. This run's source is run:{}.",
+            ctx.cfg.wiki.on().join(", "),
+            ctx.run_id
+        ),
+        _ => String::new(),
+    };
+    let prompt = crate::render::render(
+        template,
+        &c.vars,
+        &[
+            ("hx", hx),
+            ("methods", methods),
+            ("knowledge", knowledge),
+            ("wiki_task", wiki_task),
+        ],
+    )
+    .map_err(refuse)?;
     let approved: Vec<String> = approved(ctx, k, c.role == Role::QaExplorer)
         .into_iter()
         .flat_map(|(project, factory)| [project, factory])
@@ -157,6 +191,25 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
                 && c.schema == wg_factory::api::SchemaId::ReleasePlan,
         },
     );
+    let mut p = p;
+    let drifted = crate::packs::drift(
+        &ctx.cfg.skill_packs,
+        &crate::packs::installed(&ctx.dirs.home),
+    );
+    let removed = crate::packs::filter(
+        &mut p.allowed,
+        &mut p.manifest.skills,
+        &ctx.cfg.skill_packs,
+        &drifted,
+    );
+    if !drifted.is_empty() {
+        ctx.journal
+            .append(
+                "skill_pack_drift",
+                serde_json::json!({ "label": c.label, "drift": drifted, "skills_removed": removed }),
+            )
+            .map_err(refuse)?;
+    }
     let (turns, secs) = (
         c.max_turns.clamp(1, crate::config::MAX_TURNS),
         c.timeout_secs.max(1),
@@ -180,6 +233,23 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
         },
         task: task_id,
     })
+}
+
+/// The specialist cards for this review, chosen from the change's files (design v2 §5).
+fn specialists(
+    ctx: &RunCtx,
+    label: &str,
+    playbook: Option<&str>,
+    cards: &std::collections::BTreeMap<String, crate::methods::Card>,
+) -> Result<String, String> {
+    let files = ctx.ports.repo.changed()?;
+    let lines = crate::specialists::diff_lines(&ctx.ports.repo.diff(&files)?);
+    let picked = crate::specialists::pick(&ctx.cfg.specialists, &files, lines, playbook);
+    ctx.journal.append(
+        "specialists",
+        serde_json::json!({ "label": label, "picked": picked, "diff_lines": lines }),
+    )?;
+    Ok(crate::specialists::block(&picked, cards))
 }
 
 /// Check names must be known; the kernel then runs its own set, whatever the factory listed: the
@@ -207,6 +277,9 @@ pub fn checks(
     if !k.baseline_done {
         return Err(refuse("the baseline must run first"));
     }
+    if label.starts_with("prove:") {
+        return prove(k);
+    }
     let started = if k.qa_started() { &k.qa[..] } else { &[] };
     let mut out = k.gate.clone();
     for n in names.iter().chain(started) {
@@ -215,6 +288,29 @@ pub fn checks(
         }
     }
     Ok(out)
+}
+
+/// The proof check's one run (design v2 §4.1): only after the baseline, before it has run, and
+/// while no unit but the proof unit has been built, so it sees the proof test against unfixed code.
+fn prove(k: &Kernel) -> Result<Vec<String>, Refusal> {
+    let Some((p, _)) = k.proof() else {
+        return Err(refuse("a prove check needs a Reading with a proof"));
+    };
+    if k.proof_held.is_some() {
+        return Err(refuse("the proof has already run"));
+    }
+    if let Some(u) = k.worked.iter().find(|u| **u != p.unit) {
+        return Err(refuse(format!(
+            "unit {u} was built before the proof ran, so the proof would not see unfixed code"
+        )));
+    }
+    if !k.worked.contains(&p.unit) {
+        return Err(refuse(format!(
+            "the proof unit {} has not been built",
+            p.unit
+        )));
+    }
+    Ok(vec![p.check.clone()])
 }
 
 /// A `Gate` command: a known gate, evaluated `--json` only.
@@ -251,4 +347,76 @@ pub fn sandbox_steps(ctx: &RunCtx, label: &str, steps_from: &str) -> Result<Vec<
         )));
     }
     Ok(steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wg_factory::api::{Playbook, Proof, Reading, Severity};
+
+    fn kernel(worked: &[&str]) -> Kernel {
+        Kernel {
+            reading: Some(Reading {
+                branch: "work/x".into(),
+                playbook: Playbook::Bugfix,
+                proof: Some(Box::new(Proof {
+                    unit: "r".into(),
+                    check: "test".into(),
+                })),
+                note: None,
+                task_id: "T-001".into(),
+                initialized: false,
+                risk: Severity::Low,
+                checks: vec![],
+                criteria: vec![],
+                units: vec![],
+                escalations: vec![],
+            }),
+            required: vec!["test".into(), "lint".into()],
+            baseline_done: true,
+            gate: vec!["lint".into()],
+            worked: worked.iter().map(|w| w.to_string()).collect(),
+            ..Kernel::default()
+        }
+    }
+
+    #[test]
+    fn the_proof_runs_once_with_only_the_proof_unit_built() {
+        assert_eq!(
+            checks(&kernel(&["r"]), "prove:L1", &[], &[]),
+            Ok(vec!["test".into()])
+        );
+        let refused = |k: &Kernel| checks(k, "prove:L1", &[], &[]).unwrap_err().why;
+        assert!(refused(&kernel(&[])).contains("has not been built"));
+        assert!(refused(&kernel(&["r", "f"])).contains("unit f was built before the proof"));
+        let mut ran = kernel(&["r"]);
+        ran.proof_held = Some(false);
+        assert!(refused(&ran).contains("already run"));
+        let mut early = kernel(&["r"]);
+        early.baseline_done = false;
+        assert!(refused(&early).contains("baseline must run first"));
+        let mut none = kernel(&["r"]);
+        none.reading.as_mut().unwrap().proof = None;
+        assert!(refused(&none).contains("needs a Reading with a proof"));
+    }
+
+    #[test]
+    fn a_task_with_a_proof_is_verified_only_once_it_held() {
+        use crate::tokens::CheckResult;
+        let mut k = kernel(&["r"]);
+        k.checks = vec![
+            CheckResult::new("lint", "npm run lint", 0, "ok", "t1", "check:L2"),
+            CheckResult::new("test", "npm test", 0, "ok", "t1", "check:L2"),
+        ];
+        assert!(!k.verified_at("t1"));
+        let repro = CheckResult::new("test", "npm test", 1, "FAIL", "t0", "prove:L1");
+        assert_eq!(k.record_proof(&[repro]), Some(true));
+        assert_eq!(k.gate, ["lint", "test"]);
+        assert!(k.verified_at("t1"));
+        let mut stale = kernel(&["r"]);
+        stale.left_out = vec!["test".into()];
+        let repro = CheckResult::new("test", "npm test", 1, "FAIL", "t0", "prove:L1");
+        assert_eq!(stale.record_proof(&[repro]), Some(false));
+        assert_eq!(stale.gate, ["lint"]);
+    }
 }
