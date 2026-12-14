@@ -3,8 +3,8 @@
 Status: **proposal, gated on measurement.** Nothing here is built. Step 0 decides whether any of
 it is.
 
-Superseded in part by `v2.md` §5: the repo wiki replaces the `context` field below. Step 0
-here still gates it.
+Superseded in part by `v2.md` §7: memory becomes a per-repo wiki, and its knowledge pages
+replace the `context` field below. Step 0 here still gates those pages.
 
 ## Problem
 
