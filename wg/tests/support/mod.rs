@@ -726,7 +726,7 @@ pub fn run_with(o: Opts, step: Step) -> Out {
         .map(|e| e["label"].as_str().unwrap().to_string())
         .collect();
     let saved = if result["memorySaved"] == true {
-        Some(serde_json::from_str(&std::fs::read_to_string(&memory_path).unwrap()).unwrap())
+        Some(wg::memory_store::read_value(&memory_path).expect("saved memory reads back"))
     } else {
         None
     };

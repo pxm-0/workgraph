@@ -34,3 +34,4 @@ pub mod state_dirs;
 pub mod tokens;
 pub mod tokens_store;
 pub mod untrusted;
+pub mod wiki;

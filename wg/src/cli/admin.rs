@@ -114,6 +114,46 @@ pub fn memory(args: &[String]) -> Result<Value, String> {
     memory_store::import(&repo.join(".claude/work-memory.json"), &target)
 }
 
+/// `wg wiki lint`: every repo's memory wiki, checked mechanically (design v2 §7.6).
+pub fn wiki(args: &[String]) -> Result<Value, String> {
+    if args.first().map(String::as_str) != Some("lint") || args.len() != 1 {
+        return Err("usage: wg wiki lint".into());
+    }
+    let dirs = Dirs::from_env()?;
+    let cfg = crate::config::load(&dirs.config())?;
+    lint_all(&dirs.memory_root(), &cfg)
+}
+
+/// One entry per wiki under `root`: its repo and its problems.
+pub fn lint_all(root: &std::path::Path, cfg: &crate::config::Config) -> Result<Value, String> {
+    let mut out = Vec::new();
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(json!({ "wikis": [] })),
+        Err(e) => return Err(format!("cannot list {}: {e}", root.display())),
+    };
+    let mut dirs: Vec<std::path::PathBuf> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| crate::wiki::exists(p))
+        .collect();
+    dirs.sort();
+    for d in dirs {
+        let slug = d
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let repo = git::repo_name(&slug);
+        let approved: Vec<String> = cfg
+            .checks
+            .iter()
+            .filter(|c| c.repo == repo)
+            .map(|c| c.name.clone())
+            .collect();
+        out.push(json!({ "repo": repo, "problems": crate::wiki::lint::lint(&d, &approved)? }));
+    }
+    Ok(json!({ "wikis": out }))
+}
+
 /// `wg auth key <provider>`: the key on stdout and nowhere else (D5). Its errors go to stderr.
 pub fn auth(args: &[String]) -> Result<String, String> {
     let provider = match args {

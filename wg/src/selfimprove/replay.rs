@@ -271,9 +271,7 @@ pub fn run(case: &Case, home: &Path, step: driver::Step) -> Result<Replayed, Str
     crate::cli::run::persist(&ctx, &dirs, &ran)?;
     let result = crate::report::output(&ctx, &ran)?;
     let journal = crate::journal::read(&run_dir.join("journal.jsonl"))?;
-    let memory = std::fs::read_to_string(&memory_path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok());
+    let memory = crate::memory_store::read_value(&memory_path);
     Ok(Replayed {
         result,
         journal,
