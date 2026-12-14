@@ -150,6 +150,55 @@ pub struct UnitPlan {
     pub risk_reason: Option<String>,
 }
 
+/// The pstack playbook a task follows (design v2 §4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Playbook {
+    #[default]
+    Feature,
+    Bugfix,
+    Refactor,
+    Perf,
+}
+
+impl Playbook {
+    pub const ALL: [Playbook; 4] = [
+        Playbook::Feature,
+        Playbook::Bugfix,
+        Playbook::Refactor,
+        Playbook::Perf,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Playbook::Feature => "feature",
+            Playbook::Bugfix => "bugfix",
+            Playbook::Refactor => "refactor",
+            Playbook::Perf => "perf",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Playbook> {
+        Playbook::ALL.into_iter().find(|p| p.name() == s)
+    }
+
+    /// Whether the playbook needs a proof unit, and what its check must do when only that unit is
+    /// built: `Some(true)` fail (a bugfix's repro), `Some(false)` pass (a refactor's pin).
+    pub fn proof_must_fail(self) -> Option<bool> {
+        match self {
+            Playbook::Bugfix => Some(true),
+            Playbook::Refactor => Some(false),
+            Playbook::Feature | Playbook::Perf => None,
+        }
+    }
+}
+
+/// The unit that writes the proof test, and the Reading's check that runs it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Proof {
+    pub unit: String,
+    pub check: String,
+}
+
 /// A check the Reading proposes: its name in `project.json` and its command.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CheckSpec {
@@ -160,6 +209,11 @@ pub struct CheckSpec {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
     pub branch: String,
+    /// Which pstack playbook the task follows (design v2 §4); `Feature` is today's flow.
+    pub playbook: Playbook,
+    /// A bugfix's repro or a refactor's behavior pin: the unit that writes the test and the check
+    /// that runs it. The kernel proves it (fails before the fix, or holds on unchanged code).
+    pub proof: Option<alloc::boxed::Box<Proof>>,
     pub note: Option<String>,
     pub task_id: String,
     pub initialized: bool,

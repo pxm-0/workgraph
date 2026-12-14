@@ -126,3 +126,7 @@ path = "tests/self_update.rs"
 [[test]]
 name = "eval_arm"
 path = "tests/eval_arm.rs"
+
+[[test]]
+name = "proof_flow"
+path = "tests/proof_flow.rs"

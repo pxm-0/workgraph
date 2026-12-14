@@ -39,6 +39,8 @@ pub fn schema(id: SchemaId) -> Value {
         SchemaId::Reading => obj(
             json!({
                 "branch": s(), "note": s(), "taskId": s(), "initialized": b, "risk": severity(),
+                "playbook": { "type": "string", "enum": ["feature", "bugfix", "refactor", "perf"] },
+                "proof": obj(json!({ "unit": s(), "check": s() }), &["unit", "check"]),
                 "checks": list(obj(json!({ "name": s(), "command": s() }), &["name", "command"])),
                 "criteria": list(obj(json!({ "id": s(), "text": s() }), &["id", "text"])),
                 "units": list(obj(
@@ -77,7 +79,9 @@ pub fn schema(id: SchemaId) -> Value {
                     &["id", "status"],
                 )),
                 "findings": list(obj(
-                    json!({ "id": s(), "severity": severity(), "file": s(), "summary": s() }),
+                    json!({ "id": s(), "severity": severity(), "file": s(), "summary": s(),
+                            "repro": obj(json!({ "command": s(), "output": s(), "expected": s() }),
+                                         &["command", "output", "expected"]) }),
                     &["id", "severity", "summary"],
                 )),
             }),

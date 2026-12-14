@@ -24,6 +24,7 @@ pub fn on_checks(
     match s.phase.clone() {
         Phase::Baseline => on_baseline(s, results, changed, out),
         Phase::Checking { layer, round } => on_layer_check(s, layer, round, results, changed, out),
+        Phase::Proving { layer } => on_proof(s, layer, results, out),
         Phase::ReviewChecking { round } => review::on_recheck(s, round, results, changed, out),
         Phase::StageChecking { round } => super::stages::on_checks(s, round, results, changed, out),
         Phase::AgentChecking => super::stages::on_agent_recheck(s, results, out),
@@ -44,11 +45,13 @@ fn on_baseline(
         .filter(|r| r.exit_code != 0)
         .map(|r| r.name.clone())
         .collect();
+    // The proof check joins the gate only once it held (`on_proof`).
+    let proof_check = s.proof().map(|(p, _)| p.check.clone());
     s.gate = s
         .check_cmds
         .iter()
         .map(|(n, _)| n.clone())
-        .filter(|n| !s.left_out.contains(n))
+        .filter(|n| !s.left_out.contains(n) && Some(n) != proof_check.as_ref())
         .collect();
     s.preexisting = changed.to_vec();
     s.changed = changed.to_vec();
@@ -58,7 +61,7 @@ fn on_baseline(
             s.left_out.join(" | ")
         )));
     }
-    if s.gate.is_empty() {
+    if s.gate.is_empty() && proof_check.is_none() {
         out.push(Command::Log(String::from(
             "no passing automated check here: units run once and the result is unverified",
         )));
@@ -270,6 +273,15 @@ fn on_layer_check(
             s.done.push(u.id.clone());
             s.built.push(u);
         }
+        let proving = s
+            .proof()
+            .filter(|(p, _)| s.layer.ok.iter().any(|u| u.id == p.unit))
+            .map(|(p, _)| p.check.clone());
+        if let (Some(check), None) = (proving, s.proof_held) {
+            s.phase = Phase::Proving { layer };
+            checks(s, format!("prove:L{}", layer + 1), alloc::vec![check], out);
+            return;
+        }
     } else {
         let cmds: Vec<&str> = failed.iter().map(|f| f.cmd.as_str()).collect();
         let why = format!(
@@ -284,6 +296,64 @@ fn on_layer_check(
                 why: why.clone(),
             });
         }
+        s.stopped = true;
+    }
+    start_layer(s, layer + 1, out);
+}
+
+/// The proof check ran with only the proof unit built. A repro must fail (and have passed at the
+/// baseline, or its failure proves nothing); a pin must pass. A proof that held joins the gate;
+/// one that did not stops the run before any fix is built on it.
+fn on_proof(s: &mut RunState, layer: usize, results: &[CheckOutcome], out: &mut Vec<Command>) {
+    let Some((proof, must_fail)) = s.proof().map(|(p, m)| (p.clone(), m)) else {
+        return start_layer(s, layer + 1, out);
+    };
+    let ran = results.iter().find(|r| r.name == proof.check);
+    let held = ran.is_some_and(|r| {
+        if must_fail {
+            r.exit_code != 0 && !s.left_out.contains(&proof.check)
+        } else {
+            r.exit_code == 0
+        }
+    });
+    s.proof_held = Some(held);
+    if held {
+        out.push(Command::Log(format!(
+            "proof held: {} {} with only {} built",
+            proof.check,
+            if must_fail { "fails" } else { "passes" },
+            proof.unit
+        )));
+        add(&mut s.gate, &proof.check);
+    } else {
+        let why = if must_fail && s.left_out.contains(&proof.check) {
+            format!(
+                "{} already failed before any change, so a failing repro proves nothing",
+                proof.check
+            )
+        } else if must_fail {
+            format!(
+                "the repro passes before the fix: {} does not reproduce the bug",
+                proof.check
+            )
+        } else {
+            format!(
+                "the pin fails on unchanged code: {} does not describe today's behavior",
+                proof.check
+            )
+        };
+        out.push(Command::Log(format!("proof did not hold: {why}")));
+        s.done.retain(|d| *d != proof.unit);
+        add(&mut s.blocked, &proof.unit);
+        let goal = s
+            .unit(&proof.unit)
+            .map(|u| u.goal.clone())
+            .unwrap_or_default();
+        s.stuck.push(UnitNote {
+            id: proof.unit.clone(),
+            goal,
+            why,
+        });
         s.stopped = true;
     }
     start_layer(s, layer + 1, out);

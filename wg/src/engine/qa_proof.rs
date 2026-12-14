@@ -3,6 +3,7 @@
 //! sandbox when the task is tainted, else on the Mac only as an approved check command. It keeps a
 //! finding only when the rerun fails and prints what the explorer said it printed; the rest are
 //! dropped, each with its reason in the journal. `passed` is then the kernel's, not the agent's.
+//! A Reviewer's repros get the same rerun, as evidence only (`review_evidence`).
 
 use super::kernel::Kernel;
 use super::RunCtx;
@@ -10,7 +11,7 @@ use crate::guard::bash::{check, Bash, BashRules};
 use crate::sandbox::job::{Step, MAX_STEPS};
 use serde_json::json;
 use std::time::Duration;
-use wg_factory::api::{Finding, Verdict};
+use wg_factory::api::{Finding, Review, Verdict};
 
 /// A repro is one failing case, not a suite; a full job of them stays under the agent's wall.
 const REPRO_SECS: u64 = 120;
@@ -58,13 +59,20 @@ pub fn host_command(approved: &[(String, String)], cmd: &str) -> Option<String> 
     })
 }
 
-/// The verdict the factory sees: only proven findings. `Err` when a repro could not run at all
-/// (the sandbox or the check runner failed): unproven for want of a runner is not unproven.
-pub fn prove(ctx: &RunCtx, k: &Kernel, label: &str, v: &Verdict) -> Result<Verdict, String> {
+/// Why each finding is not proven (`None`: the kernel's rerun proved it). `Err` when a repro could
+/// not run at all (the sandbox or the check runner failed): unproven for want of a runner is not
+/// unproven. Each rerun is journalled as `<kind>_repro`.
+fn reruns(
+    ctx: &RunCtx,
+    k: &Kernel,
+    label: &str,
+    kind: &str,
+    findings: &[Finding],
+) -> Result<Vec<Option<String>>, String> {
     let approved = super::command_check::approved(ctx, k, true);
-    let mut why: Vec<Option<String>> = vec![None; v.findings.len()];
+    let mut why: Vec<Option<String>> = vec![None; findings.len()];
     let mut to_run: Vec<(usize, String)> = Vec::new();
-    for (i, f) in v.findings.iter().enumerate() {
+    for (i, f) in findings.iter().enumerate() {
         let Some(r) = &f.repro else {
             why[i] = Some("it carries no repro".into());
             continue;
@@ -87,15 +95,21 @@ pub fn prove(ctx: &RunCtx, k: &Kernel, label: &str, v: &Verdict) -> Result<Verdi
         on_host(ctx, label, &to_run)?
     };
     for ((i, cmd), (exit, tail)) in to_run.iter().zip(&ran) {
-        let claimed = &v.findings[*i].repro.as_ref().expect("has a repro").output;
+        let claimed = &findings[*i].repro.as_ref().expect("has a repro").output;
         let r = proof(*exit, tail, claimed);
         ctx.journal.append(
-            "qa_repro",
-            json!({ "label": label, "id": v.findings[*i].id, "command": cmd, "exit": exit,
+            &format!("{kind}_repro"),
+            json!({ "label": label, "id": findings[*i].id, "command": cmd, "exit": exit,
                     "target": if k.tainted { "sandbox" } else { "host" }, "proven": r.is_ok() }),
         )?;
         why[*i] = r.err();
     }
+    Ok(why)
+}
+
+/// The verdict the factory sees: only proven findings. `Err` when a repro could not run at all.
+pub fn prove(ctx: &RunCtx, k: &Kernel, label: &str, v: &Verdict) -> Result<Verdict, String> {
+    let why = reruns(ctx, k, label, "qa", &v.findings)?;
     let mut kept: Vec<Finding> = Vec::new();
     for (f, why) in v.findings.iter().zip(why) {
         let Some(reason) = why else {
@@ -112,6 +126,54 @@ pub fn prove(ctx: &RunCtx, k: &Kernel, label: &str, v: &Verdict) -> Result<Verdi
         passed: !kept.iter().any(|f| f.severity.serious()),
         findings: kept,
     })
+}
+
+/// A review finding's repro is evidence, not a condition (design v2 §4.2): the kernel reruns each
+/// one a Reviewer attached and records whether it proved or refuted the finding. Every finding
+/// still blocks as the Reviewer graded it; only a proven repro reaches the Fixer, so a fix round
+/// never chases a command that does not fail. Downgrading unproven blockers is an owner decision.
+pub fn review_evidence(
+    ctx: &RunCtx,
+    k: &Kernel,
+    label: &str,
+    rv: &Review,
+) -> Result<(Review, Vec<ReviewRepro>), String> {
+    let with: Vec<Finding> = rv
+        .findings
+        .iter()
+        .filter(|f| f.repro.is_some())
+        .cloned()
+        .collect();
+    let why = reruns(ctx, k, label, "review", &with)?;
+    let records: Vec<ReviewRepro> = with
+        .iter()
+        .zip(why)
+        .map(|(f, why)| ReviewRepro {
+            label: label.to_string(),
+            id: f.id.clone(),
+            severity: f.severity.name().to_string(),
+            proven: why.is_none(),
+            reason: why,
+        })
+        .collect();
+    let mut out = rv.clone();
+    for f in &mut out.findings {
+        let proven = records.iter().any(|r| r.id == f.id && r.proven);
+        if !proven {
+            f.repro = None;
+        }
+    }
+    Ok((out, records))
+}
+
+/// One review repro the kernel reran, for the report.
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct ReviewRepro {
+    pub label: String,
+    pub id: String,
+    pub severity: String,
+    pub proven: bool,
+    pub reason: Option<String>,
 }
 
 /// `(exit, tail)` per command, in order, through the kernel's own check runner on the Mac.

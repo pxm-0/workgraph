@@ -73,7 +73,8 @@ fn t01_graph_reading_challenge_parallel_layer_blamed_fix_dependent_unit_review_m
     );
     assert_eq!(
         o.result["haruspex"],
-        json!({ "taskId": "T-001", "initialized": true, "risk": "medium", "challengeAdded": [] })
+        json!({ "taskId": "T-001", "initialized": true, "risk": "medium", "playbook": "feature",
+                "proof": null, "challengeAdded": [] })
     );
 }
 

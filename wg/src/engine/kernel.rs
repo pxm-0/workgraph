@@ -53,6 +53,13 @@ pub struct Kernel {
     pub qa: Vec<String>,
     /// The release plan writer's `ready`, as the kernel parsed it.
     pub release_plan_ready: Option<bool>,
+    /// Whether the Reading's proof held, by the kernel's own run of its check (design v2 §4.1).
+    pub proof_held: Option<bool>,
+    /// Units a Worker or Fixer has run for, in order: the proof runs only while this is at most
+    /// the proof unit.
+    pub worked: Vec<String>,
+    /// Review findings' repros the kernel reran, proven or refuted (design v2 §4.2).
+    pub review_repros: Vec<super::qa_proof::ReviewRepro>,
 }
 
 fn esc(id: &str, question: String, recommendation: &str) -> Escalation {
@@ -95,6 +102,30 @@ impl Kernel {
         out
     }
 
+    /// The Reading's proof and whether its check must fail (a repro) or pass (a pin).
+    pub fn proof(&self) -> Option<(&wg_factory::api::Proof, bool)> {
+        let r = self.reading.as_ref()?;
+        Some((r.proof.as_ref()?, r.playbook.proof_must_fail()?))
+    }
+
+    /// Records the proof check's run: it held when a repro failed (having passed at the
+    /// baseline) or a pin passed. A proof that held joins the gate.
+    pub fn record_proof(&mut self, results: &[CheckResult]) -> Option<bool> {
+        let (p, must_fail) = self.proof().map(|(p, m)| (p.check.clone(), m))?;
+        let held = results.iter().find(|r| r.name() == p).is_some_and(|r| {
+            if must_fail {
+                !r.passed() && !self.left_out.contains(&p)
+            } else {
+                r.passed()
+            }
+        });
+        self.proof_held = Some(held);
+        if held && !self.gate.contains(&p) {
+            self.gate.push(p);
+        }
+        Some(held)
+    }
+
     /// Records the Reading: risk view, CHECKS pin, accepted-risk escalations, contract snapshot.
     pub fn after_read(&mut self, ctx: &RunCtx, r: &Reading) -> Result<(), String> {
         self.reading = Some(r.clone());
@@ -125,6 +156,19 @@ impl Kernel {
             .collect();
         if let Some(e) = self.checks_escalation(ctx, r)? {
             escalations.push(e);
+        }
+        if let Some(p) = &r.proof {
+            if !self.required.contains(&p.check) {
+                escalations.push(esc(
+                    "PROOF",
+                    format!(
+                        "The Reading proves this {} with check {}, which is not one of the task's required_checks, so the kernel cannot run it. Add it to required_checks, or name a required check?",
+                        r.playbook.name(),
+                        p.check
+                    ),
+                    "Name the required check that runs the repo's tests",
+                ));
+            }
         }
         let snap = contract::snapshot(&task);
         for id in contract::unanswered_acceptances(&snap, &self.decided) {
@@ -330,18 +374,27 @@ impl Kernel {
             .map(|r| r.name().to_string())
             .filter(|n| floor.as_ref().is_none_or(|f| f.contains(n)))
             .collect();
+        // The proof check joins the gate only once it held (`record_proof`).
+        let proof = self.proof().map(|(p, _)| p.check.clone());
         self.gate = self
             .required
             .iter()
-            .filter(|n| !self.left_out.contains(n))
+            .filter(|n| !self.left_out.contains(n) && Some(*n) != proof.as_ref())
             .cloned()
             .collect();
         self.baseline_done = true;
     }
 
+    /// No required check passed at the baseline, so nothing could verify the work.
+    pub fn nothing_verifies(&self) -> bool {
+        self.required.iter().all(|n| self.left_out.contains(n))
+    }
+
     /// The latest results pass for every gate check at `tree`.
+    /// A task with a proof is verified only once the proof held.
     pub fn verified_at(&self, tree: &str) -> bool {
-        !self.gate.is_empty() && self.passed_at(&self.gate, tree)
+        let proved = self.proof().is_none() || self.proof_held == Some(true);
+        proved && !self.gate.is_empty() && self.passed_at(&self.gate, tree)
     }
 
     /// The latest results pass for every QA check at `tree` (none when the chain has no QA set).

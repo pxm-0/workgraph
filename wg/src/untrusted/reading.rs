@@ -2,15 +2,19 @@
 
 use super::{escalation, from_value, severity, unique, Ctx, WireEscalation};
 use crate::ids;
-use crate::paths::repo_path;
+use crate::paths::{is_test_path, repo_path};
 use serde::Deserialize;
 use serde_json::Value;
-use wg_factory::api::{CheckSpec, Criterion, Reading, Size, UnitPlan};
+use wg_factory::api::{CheckSpec, Criterion, Playbook, Proof, Reading, Size, UnitPlan};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct Wire {
     branch: String,
+    #[serde(default)]
+    playbook: Option<String>,
+    #[serde(default)]
+    proof: Option<WireProof>,
     #[serde(default)]
     note: Option<String>,
     task_id: String,
@@ -20,6 +24,13 @@ struct Wire {
     criteria: Vec<WireCriterion>,
     units: Vec<WireUnit>,
     escalations: Vec<WireEscalation>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireProof {
+    unit: String,
+    check: String,
 }
 
 #[derive(Deserialize)]
@@ -92,8 +103,20 @@ pub fn parse(v: &Value, ctx: &Ctx) -> Result<Reading, String> {
         .collect::<Result<Vec<_>, String>>()?;
     criteria_owned_once(&units, &w.criteria)?;
     shared_files_are_ordered(&units)?;
+    let playbook = match w.playbook.as_deref() {
+        None => Playbook::Feature,
+        Some(p) => Playbook::parse(p).ok_or_else(|| {
+            format!(
+                "unknown playbook {:?}; use feature, bugfix, refactor or perf",
+                ids::truncate(p, 20)
+            )
+        })?,
+    };
+    let proof = proof(playbook, w.proof, &units, &checks)?;
     Ok(Reading {
         branch: w.branch,
+        playbook,
+        proof,
         note: w.note.map(|n| ids::one_line(&n, 500)),
         task_id: w.task_id,
         initialized: w.initialized,
@@ -114,6 +137,79 @@ pub fn parse(v: &Value, ctx: &Ctx) -> Result<Reading, String> {
             .map(escalation)
             .collect::<Result<_, _>>()?,
     })
+}
+
+/// A bugfix or refactor names its proof; other playbooks may not. The proof unit is a root that
+/// writes only test files and every other unit builds on it, so it can be built and checked alone
+/// before any fix lands.
+fn proof(
+    playbook: Playbook,
+    w: Option<WireProof>,
+    units: &[UnitPlan],
+    checks: &[CheckSpec],
+) -> Result<Option<Box<Proof>>, String> {
+    let w = match (playbook.proof_must_fail(), w) {
+        (None, None) => return Ok(None),
+        (None, Some(_)) => {
+            return Err(format!(
+                "a {} Reading has no proof; only bugfix and refactor do",
+                playbook.name()
+            ))
+        }
+        (Some(_), None) => {
+            return Err(format!(
+                "a {} Reading needs a proof: the unit that writes the {} test and the check that runs it",
+                playbook.name(),
+                if playbook == Playbook::Bugfix { "repro" } else { "pin" }
+            ))
+        }
+        (Some(_), Some(w)) => w,
+    };
+    let Some(pu) = units.iter().find(|u| u.id == w.unit) else {
+        return Err(format!(
+            "proof unit {:?} is not a unit of the Reading",
+            ids::truncate(&w.unit, 40)
+        ));
+    };
+    if !checks.iter().any(|c| c.name == w.check) {
+        return Err(format!(
+            "proof check {:?} is not a check of the Reading",
+            ids::truncate(&w.check, 40)
+        ));
+    }
+    if !pu.depends_on.is_empty() {
+        return Err(format!(
+            "proof unit {} must not depend on other units",
+            pu.id
+        ));
+    }
+    if let Some(f) = pu.files.iter().find(|f| !is_test_path(f)) {
+        return Err(format!(
+            "proof unit {} may edit only test files; {f} is not one",
+            pu.id
+        ));
+    }
+    if let Some(u) = units
+        .iter()
+        .find(|u| u.id != pu.id && !u.depends_on.contains(&pu.id))
+    {
+        return Err(format!(
+            "unit {} must depend on proof unit {} so the proof runs first",
+            u.id, pu.id
+        ));
+    }
+    for u in units.iter().filter(|u| u.id != pu.id) {
+        if let Some(f) = u.files.iter().find(|f| pu.files.contains(f)) {
+            return Err(format!(
+                "unit {} may not edit {f}: the proof's files are fixed once the proof holds",
+                u.id
+            ));
+        }
+    }
+    Ok(Some(Box::new(Proof {
+        unit: w.unit,
+        check: w.check,
+    })))
 }
 
 fn unit(u: WireUnit, known: &[String]) -> Result<UnitPlan, String> {
@@ -334,5 +430,110 @@ mod tests {
             unit("c", json!(["src/x.js"]), json!(["b"]), json!([])),
         ]);
         assert!(parse(&reading(units), &ctx()).is_ok());
+    }
+
+    fn proof_reading(units: Value, playbook: &str, proof: Value) -> Value {
+        let mut v = reading(units);
+        v["playbook"] = json!(playbook);
+        v["proof"] = proof;
+        v
+    }
+
+    #[test]
+    fn a_bugfix_names_a_root_test_only_proof_that_every_unit_builds_on() {
+        let r_unit = unit("r", json!(["tests/a.test.js"]), json!([]), json!(["AC-a"]));
+        let fix = unit("f", json!(["src/a.js"]), json!(["r"]), json!([]));
+        let proof = json!({ "unit": "r", "check": "test" });
+        let ok = parse(
+            &proof_reading(json!([r_unit, fix]), "bugfix", proof.clone()),
+            &ctx(),
+        )
+        .unwrap();
+        assert_eq!(ok.playbook, Playbook::Bugfix);
+        assert_eq!(ok.proof.unwrap().unit, "r");
+        let feature = parse(&reading(json!([r_unit])), &ctx()).unwrap();
+        assert_eq!((feature.playbook, feature.proof), (Playbook::Feature, None));
+        let cases = [
+            (
+                proof_reading(json!([r_unit]), "hotfix", Value::Null),
+                "unknown playbook",
+            ),
+            (
+                proof_reading(json!([r_unit]), "feature", proof.clone()),
+                "has no proof",
+            ),
+            (
+                proof_reading(json!([r_unit]), "refactor", Value::Null),
+                "needs a proof",
+            ),
+            (
+                proof_reading(
+                    json!([r_unit]),
+                    "bugfix",
+                    json!({ "unit": "x", "check": "test" }),
+                ),
+                "is not a unit",
+            ),
+            (
+                proof_reading(
+                    json!([r_unit]),
+                    "bugfix",
+                    json!({ "unit": "r", "check": "lint" }),
+                ),
+                "is not a check",
+            ),
+            (
+                proof_reading(
+                    json!([unit("r", json!(["src/a.js"]), json!([]), json!(["AC-a"]))]),
+                    "bugfix",
+                    proof.clone(),
+                ),
+                "only test files",
+            ),
+            (
+                proof_reading(
+                    json!([r_unit, unit("f", json!(["src/a.js"]), json!([]), json!([]))]),
+                    "bugfix",
+                    proof.clone(),
+                ),
+                "must depend on proof unit",
+            ),
+            (
+                proof_reading(
+                    json!([
+                        unit("f", json!(["src/a.js"]), json!([]), json!([])),
+                        unit(
+                            "r",
+                            json!(["tests/a.test.js"]),
+                            json!(["f"]),
+                            json!(["AC-a"])
+                        )
+                    ]),
+                    "bugfix",
+                    proof.clone(),
+                ),
+                "must not depend",
+            ),
+            (
+                proof_reading(
+                    json!([
+                        r_unit,
+                        unit(
+                            "f",
+                            json!(["src/a.js", "tests/a.test.js"]),
+                            json!(["r"]),
+                            json!([])
+                        )
+                    ]),
+                    "refactor",
+                    proof,
+                ),
+                "fixed once the proof holds",
+            ),
+        ];
+        for (v, want) in cases {
+            let err = parse(&v, &ctx()).unwrap_err();
+            assert!(err.contains(want), "{err} should contain {want}");
+        }
     }
 }

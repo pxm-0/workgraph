@@ -215,6 +215,11 @@ pub fn persist(ctx: &RunCtx, dirs: &Dirs, ran: &driver::Ran) -> Result<(), Strin
         decided: k.decided.clone(),
         tainted: k.tainted,
         risky: k.risky.clone(),
+        proof: k.proof().map(|(p, must_fail)| tokens_store::ProofMeta {
+            check: p.check.clone(),
+            must_fail,
+            held: k.proof_held,
+        }),
     };
     let key = tokens_store::key(&dirs.key())?;
     tokens_store::save(

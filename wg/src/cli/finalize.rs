@@ -56,6 +56,10 @@ pub fn finalize_at(
     if meta.gate.is_empty() {
         return refuse("the run has no gate checks");
     }
+    if let Some(p) = meta.proof.as_ref().filter(|p| p.held != Some(true)) {
+        let what = if p.must_fail { "repro" } else { "pin" };
+        return refuse(format!("the {what} check {} never held", p.check));
+    }
     for name in &meta.gate {
         let latest = checks.iter().rev().find(|c| c.name() == name);
         match latest {

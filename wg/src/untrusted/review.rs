@@ -32,7 +32,7 @@ pub(super) struct WireFinding {
     #[serde(default)]
     file: Option<String>,
     summary: String,
-    /// A QA explorer's only (the review schema has no such field).
+    /// A QA explorer's, or a Reviewer's evidence for a finding (design v2 §4.2).
     #[serde(default)]
     repro: Option<WireRepro>,
 }
@@ -78,7 +78,7 @@ pub fn parse(v: &Value, ctx: &Ctx) -> Result<Review, String> {
     let findings = w
         .findings
         .into_iter()
-        .map(|f| finding(f).map(|f| Finding { repro: None, ..f }))
+        .map(finding)
         .collect::<Result<Vec<_>, String>>()?;
     Ok(Review {
         passed: w.passed,

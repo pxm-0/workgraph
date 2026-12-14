@@ -128,7 +128,9 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
     let task_id = k.task_id();
     let hx = format!("python3 {}", ctx.haruspex_cli);
     let cards = crate::methods::cards(ctx.assets.methods()).map_err(refuse)?;
-    let methods = crate::methods::block(c.role, None, &ctx.cfg.methods, &cards).map_err(refuse)?;
+    let playbook = k.reading.as_ref().map(|r| r.playbook.name());
+    let methods =
+        crate::methods::block(c.role, playbook, &ctx.cfg.methods, &cards).map_err(refuse)?;
     let prompt = crate::render::render(template, &c.vars, &[("hx", hx), ("methods", methods)])
         .map_err(refuse)?;
     let approved: Vec<String> = approved(ctx, k, c.role == Role::QaExplorer)
@@ -229,6 +231,9 @@ pub fn checks(
     if !k.baseline_done {
         return Err(refuse("the baseline must run first"));
     }
+    if label.starts_with("prove:") {
+        return prove(k);
+    }
     let started = if k.qa_started() { &k.qa[..] } else { &[] };
     let mut out = k.gate.clone();
     for n in names.iter().chain(started) {
@@ -237,6 +242,29 @@ pub fn checks(
         }
     }
     Ok(out)
+}
+
+/// The proof check's one run (design v2 §4.1): only after the baseline, before it has run, and
+/// while no unit but the proof unit has been built, so it sees the proof test against unfixed code.
+fn prove(k: &Kernel) -> Result<Vec<String>, Refusal> {
+    let Some((p, _)) = k.proof() else {
+        return Err(refuse("a prove check needs a Reading with a proof"));
+    };
+    if k.proof_held.is_some() {
+        return Err(refuse("the proof has already run"));
+    }
+    if let Some(u) = k.worked.iter().find(|u| **u != p.unit) {
+        return Err(refuse(format!(
+            "unit {u} was built before the proof ran, so the proof would not see unfixed code"
+        )));
+    }
+    if !k.worked.contains(&p.unit) {
+        return Err(refuse(format!(
+            "the proof unit {} has not been built",
+            p.unit
+        )));
+    }
+    Ok(vec![p.check.clone()])
 }
 
 /// A `Gate` command: a known gate, evaluated `--json` only.
@@ -273,4 +301,76 @@ pub fn sandbox_steps(ctx: &RunCtx, label: &str, steps_from: &str) -> Result<Vec<
         )));
     }
     Ok(steps)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wg_factory::api::{Playbook, Proof, Reading, Severity};
+
+    fn kernel(worked: &[&str]) -> Kernel {
+        Kernel {
+            reading: Some(Reading {
+                branch: "work/x".into(),
+                playbook: Playbook::Bugfix,
+                proof: Some(Box::new(Proof {
+                    unit: "r".into(),
+                    check: "test".into(),
+                })),
+                note: None,
+                task_id: "T-001".into(),
+                initialized: false,
+                risk: Severity::Low,
+                checks: vec![],
+                criteria: vec![],
+                units: vec![],
+                escalations: vec![],
+            }),
+            required: vec!["test".into(), "lint".into()],
+            baseline_done: true,
+            gate: vec!["lint".into()],
+            worked: worked.iter().map(|w| w.to_string()).collect(),
+            ..Kernel::default()
+        }
+    }
+
+    #[test]
+    fn the_proof_runs_once_with_only_the_proof_unit_built() {
+        assert_eq!(
+            checks(&kernel(&["r"]), "prove:L1", &[], &[]),
+            Ok(vec!["test".into()])
+        );
+        let refused = |k: &Kernel| checks(k, "prove:L1", &[], &[]).unwrap_err().why;
+        assert!(refused(&kernel(&[])).contains("has not been built"));
+        assert!(refused(&kernel(&["r", "f"])).contains("unit f was built before the proof"));
+        let mut ran = kernel(&["r"]);
+        ran.proof_held = Some(false);
+        assert!(refused(&ran).contains("already run"));
+        let mut early = kernel(&["r"]);
+        early.baseline_done = false;
+        assert!(refused(&early).contains("baseline must run first"));
+        let mut none = kernel(&["r"]);
+        none.reading.as_mut().unwrap().proof = None;
+        assert!(refused(&none).contains("needs a Reading with a proof"));
+    }
+
+    #[test]
+    fn a_task_with_a_proof_is_verified_only_once_it_held() {
+        use crate::tokens::CheckResult;
+        let mut k = kernel(&["r"]);
+        k.checks = vec![
+            CheckResult::new("lint", "npm run lint", 0, "ok", "t1", "check:L2"),
+            CheckResult::new("test", "npm test", 0, "ok", "t1", "check:L2"),
+        ];
+        assert!(!k.verified_at("t1"));
+        let repro = CheckResult::new("test", "npm test", 1, "FAIL", "t0", "prove:L1");
+        assert_eq!(k.record_proof(&[repro]), Some(true));
+        assert_eq!(k.gate, ["lint", "test"]);
+        assert!(k.verified_at("t1"));
+        let mut stale = kernel(&["r"]);
+        stale.left_out = vec!["test".into()];
+        let repro = CheckResult::new("test", "npm test", 1, "FAIL", "t0", "prove:L1");
+        assert_eq!(stale.record_proof(&[repro]), Some(false));
+        assert_eq!(stale.gate, ["lint"]);
+    }
 }

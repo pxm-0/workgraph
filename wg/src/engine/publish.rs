@@ -324,6 +324,8 @@ mod tests {
         let k = Kernel {
             reading: Some(Reading {
                 branch: "wg/1-x".into(),
+                playbook: Default::default(),
+                proof: None,
                 note: None,
                 task_id: "T-001".into(),
                 initialized: false,

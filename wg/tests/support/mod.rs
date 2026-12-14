@@ -96,6 +96,8 @@ pub struct Opts {
     pub overlay: Option<PathBuf>,
     /// What `gate ready-to-release . --json` reports.
     pub release_blockers: Vec<&'static str>,
+    /// Fields merged into the Reader's reply (a playbook and its proof).
+    pub reading_extra: Value,
 }
 
 /// A fake sim sandbox: ready, or unavailable for a reason; the agent can die at a label.
@@ -206,6 +208,7 @@ impl Default for Opts {
             qa_checks: vec![],
             overlay: None,
             release_blockers: vec!["Human approval for ready_to_release is pending."],
+            reading_extra: json!({}),
         }
     }
 }
@@ -532,6 +535,10 @@ pub fn run_with(o: Opts, step: Step) -> Out {
     let reading = json!({ "branch": "work/test", "taskId": "T-001", "initialized": true, "risk": "medium",
         "checks": o.checks.iter().map(|(n, c)| json!({ "name": n, "command": c })).collect::<Vec<_>>(),
         "criteria": criteria, "units": units, "escalations": o.escalations });
+    let mut reading = reading;
+    for (k, v) in o.reading_extra.as_object().cloned().unwrap_or_default() {
+        reading[k] = v;
+    }
     let (challenge, review, innocent, answer) = (
         o.challenge.clone(),
         o.review.clone(),

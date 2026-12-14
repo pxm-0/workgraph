@@ -407,9 +407,15 @@ impl Loop<'_> {
                 self.k.sandbox_runs.extend(evidence);
                 if label == "check:baseline" {
                     self.k.record_baseline(&results);
-                    if self.k.gate.is_empty() {
+                    if self.k.nothing_verifies() {
                         return Ok(Some(End::NeedsDecision(vec![self.k.baseline_escalation()])));
                     }
+                } else if label.starts_with("prove:") {
+                    let held = self.k.record_proof(&results);
+                    self.ctx.journal.append(
+                        "proof",
+                        json!({ "label": label, "held": held, "gate": self.k.gate }),
+                    )?;
                 } else {
                     for r in results.iter().filter(|r| !r.passed()) {
                         let sig =
@@ -458,6 +464,11 @@ impl Loop<'_> {
             )?;
             let r = command_check::llm(self.ctx, &self.k, &c, self.max_units);
             if let (Ok(_), Some(unit)) = (&r, c.unit.as_deref()) {
+                if matches!(c.role, Role::Worker | Role::Fixer)
+                    && !self.k.worked.iter().any(|w| w == unit)
+                {
+                    self.k.worked.push(unit.to_string());
+                }
                 if super::risk::taints(&mut self.k, c.role, unit) {
                     self.ctx.journal.append(
                         "risk_updated",
@@ -652,6 +663,25 @@ impl Loop<'_> {
                 }
             }
             (Role::Reviewer, Ok(Reply::Review(rv))) => {
+                let rv = match super::qa_proof::review_evidence(self.ctx, &self.k, &c.label, rv) {
+                    Ok((rv, records)) => {
+                        self.k.review_repros.extend(records);
+                        rv
+                    }
+                    Err(why) if why.starts_with("sandbox unavailable") => {
+                        self.ctx
+                            .journal
+                            .append("parked", json!({ "label": c.label, "reason": why }))?;
+                        return Ok(Some(End::Parked(why)));
+                    }
+                    Err(why) => {
+                        return Ok(Some(End::Failed(format!(
+                            "cannot rerun the Reviewer's repros: {why}"
+                        ))))
+                    }
+                };
+                a.reply = Ok(Reply::Review(rv.clone()));
+                let rv = &rv;
                 self.k.review = Some(rv.clone());
                 if rv.passed && c.tier == Tier::Opus {
                     let tree = self.ctx.ports.repo.tree()?;
