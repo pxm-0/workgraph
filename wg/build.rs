@@ -1,6 +1,7 @@
 //! Embeds every prompt (`prompts/*.md`) and pipeline (`pipelines/*.toml`) in the binary, so a run
 //! uses exactly what was reviewed, and a new stage needs a TOML stage and a prompt file but never a
-//! Rust change (design §6.1, §16 Phase 4). Names starting with `_` (the preamble) are not prompts.
+//! Rust change (design §6.1, §16 Phase 4). Names starting with `_` (the preamble, the methods
+//! notice) are not prompts. Method cards (`prompts/methods/*.md`, design v2 §2) are compiled the same way.
 
 use std::fs;
 use std::path::Path;
@@ -36,7 +37,8 @@ fn main() {
         .parent()
         .expect("wg lives below the repo root");
     let out = std::env::var("OUT_DIR").expect("cargo sets OUT_DIR");
-    let text =
-        table(root, "prompts", "md", "PROMPTS") + &table(root, "pipelines", "toml", "PIPELINES");
+    let text = table(root, "prompts", "md", "PROMPTS")
+        + &table(root, "pipelines", "toml", "PIPELINES")
+        + &table(root, "prompts/methods", "md", "METHODS");
     fs::write(Path::new(&out).join("assets.rs"), text).expect("OUT_DIR is writable");
 }

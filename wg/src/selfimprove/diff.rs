@@ -64,6 +64,19 @@ pub fn diff(repo: &Path, rules: &Rules, head: &str) -> Result<Diff, String> {
 /// lint-editable over the head's version of every changed editable Rust file.
 pub fn lint(repo: &Path, head: &str, changes: &[Change]) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
+    // Method cards (design v2 §2): advice only, never flow, tools or commands.
+    for c in changes
+        .iter()
+        .filter(|c| c.status != 'D' && card_name(&c.path).is_some())
+    {
+        let src = git(repo, &["show", &format!("{head}:{}", c.path)], &[])?;
+        let name = card_name(&c.path).unwrap_or_default();
+        out.extend(
+            crate::methods::lint(name, &src)
+                .into_iter()
+                .map(|f| format!("{} {f}", c.path)),
+        );
+    }
     for c in changes
         .iter()
         .filter(|c| c.status != 'D' && super::lint::covers(&c.path))
@@ -78,12 +91,21 @@ pub fn lint(repo: &Path, head: &str, changes: &[Change]) -> Result<Vec<String>, 
     Ok(out)
 }
 
-/// Prompts and pipelines the PR changed, as `(dir, file name)`.
+/// The card name of `prompts/methods/<name>.md`, unless it is the `_`-prefixed notice.
+pub fn card_name(path: &str) -> Option<&str> {
+    let n = path.strip_prefix("prompts/methods/")?.strip_suffix(".md")?;
+    (!n.contains('/') && !n.starts_with('_')).then_some(n)
+}
+
+/// Prompts, method cards and pipelines the PR changed, as `(dir, file name)`.
 pub fn asset_changes(changes: &[Change]) -> Vec<(String, String)> {
     changes
         .iter()
         .filter(|c| c.status != 'D')
         .filter_map(|c| {
+            if let Some(n) = card_name(&c.path) {
+                return Some(("prompts/methods".to_string(), format!("{n}.md")));
+            }
             let (dir, file) = c.path.split_once('/')?;
             let flat = !file.contains('/');
             let ok = (dir == "prompts" && file.ends_with(".md"))
@@ -139,6 +161,8 @@ mod tests {
         let got = asset_changes(&[
             c('M', "prompts/work.md"),
             c('A', "prompts/deep/x.md"),
+            c('A', "prompts/methods/subtract.md"),
+            c('M', "prompts/methods/_NOTICE.md"),
             c('M', "pipelines/dev.toml"),
             c('D', "prompts/old.md"),
             c('M', "docs/a.md"),
@@ -147,6 +171,7 @@ mod tests {
             got,
             [
                 ("prompts".to_string(), "work.md".to_string()),
+                ("prompts/methods".to_string(), "subtract.md".to_string()),
                 ("pipelines".to_string(), "dev.toml".to_string())
             ]
         );

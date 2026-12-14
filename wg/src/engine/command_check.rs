@@ -127,7 +127,10 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
     }
     let task_id = k.task_id();
     let hx = format!("python3 {}", ctx.haruspex_cli);
-    let prompt = crate::render::render(template, &c.vars, &[("hx", hx)]).map_err(refuse)?;
+    let cards = crate::methods::cards(ctx.assets.methods()).map_err(refuse)?;
+    let methods = crate::methods::block(c.role, None, &ctx.cfg.methods, &cards).map_err(refuse)?;
+    let prompt = crate::render::render(template, &c.vars, &[("hx", hx), ("methods", methods)])
+        .map_err(refuse)?;
     let approved: Vec<String> = approved(ctx, k, c.role == Role::QaExplorer)
         .into_iter()
         .flat_map(|(project, factory)| [project, factory])
@@ -157,6 +160,25 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
                 && c.schema == wg_factory::api::SchemaId::ReleasePlan,
         },
     );
+    let mut p = p;
+    let drifted = crate::packs::drift(
+        &ctx.cfg.skill_packs,
+        &crate::packs::installed(&ctx.dirs.home),
+    );
+    let removed = crate::packs::filter(
+        &mut p.allowed,
+        &mut p.manifest.skills,
+        &ctx.cfg.skill_packs,
+        &drifted,
+    );
+    if !drifted.is_empty() {
+        ctx.journal
+            .append(
+                "skill_pack_drift",
+                serde_json::json!({ "label": c.label, "drift": drifted, "skills_removed": removed }),
+            )
+            .map_err(refuse)?;
+    }
     let (turns, secs) = (
         c.max_turns.clamp(1, crate::config::MAX_TURNS),
         c.timeout_secs.max(1),

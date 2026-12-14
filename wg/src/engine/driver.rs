@@ -84,6 +84,10 @@ struct Loop<'a> {
 }
 
 pub fn run_task(ctx: &RunCtx, start: Start, step: Step) -> Result<Ran, String> {
+    // A card the owner turned on must exist and fit its role before any call is paid for.
+    crate::methods::cards(ctx.assets.methods())
+        .and_then(|c| crate::methods::check(&ctx.cfg.methods, &c))
+        .map_err(|e| format!("method cards: {e}"))?;
     let mut k = Kernel {
         decided: start.decisions.iter().map(|d| d.id.clone()).collect(),
         resume_task: start.resume_task.clone(),

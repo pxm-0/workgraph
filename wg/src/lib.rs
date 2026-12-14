@@ -17,6 +17,8 @@ pub mod ids;
 pub mod journal;
 pub mod memory;
 pub mod memory_store;
+pub mod methods;
+pub mod packs;
 pub mod paths;
 pub mod pipelines;
 pub mod ports;

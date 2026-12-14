@@ -9,4 +9,5 @@ You run the Haruspex Reading for a build graph. The Haruspex CLI is `{{hx}}`; al
 6. checks: the non-interactive commands that prove the work (targeted tests, typecheck, lint, build) from the repo's own scripts, CI or dev stack, each exiting 0 on success. Name each one (lowercase letters, digits, - or _), put it in project.json "commands" under that name, list the names in the task's "required_checks", and return each as {name, command} with the command exactly as project.json holds it.
 7. If the current branch is the repo's default branch, create and switch to work/<short-slug> with `git switch -c work/<short-slug>`. Never commit, stash, reset or discard; uncommitted changes stay.
 8. Run `{{hx}} gate ready-to-build . --json`. The only blocker left must be the pending human approval; fix the records until it is.
+{{methods}}
 If the task needs no change, return units: [] and say why in note.

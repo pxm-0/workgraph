@@ -41,6 +41,11 @@ struct File {
     sandbox: crate::sandbox::config::SandboxFile,
     #[serde(default)]
     self_improve: crate::selfimprove::config::SelfFile,
+    #[serde(default)]
+    skill_pack: Vec<crate::packs::SkillPack>,
+    /// Role name → method cards turned on for it (design v2 §8).
+    #[serde(default)]
+    methods: BTreeMap<String, Vec<String>>,
 }
 
 /// The pinned Haruspex CLI: absolute path and sha256 (design §9.1).
@@ -107,6 +112,10 @@ pub struct Config {
     pub repos: Vec<RepoCfg>,
     /// The self lane (Phase 5).
     pub self_improve: crate::selfimprove::config::SelfCfg,
+    /// Outside plugins pinned to a version (design v2 §6).
+    pub skill_packs: Vec<crate::packs::SkillPack>,
+    /// Role name → the method cards the owner turned on for it (design v2 §8).
+    pub methods: BTreeMap<String, Vec<String>>,
 }
 
 fn abs_tool(name: &str, v: Option<String>, default: &str) -> Result<String, String> {
@@ -137,6 +146,18 @@ pub fn parse(text: &str) -> Result<Config, String> {
         }
     }
     let auth = providers::load(&f.providers, &f.auth)?;
+    crate::packs::validate(&f.skill_pack)?;
+    for (role, cards) in &f.methods {
+        if !crate::methods::ROLES.contains(&role.as_str()) {
+            return Err(format!("[methods].{role}: not a role"));
+        }
+        if cards.len() > crate::methods::MAX_CARDS_PER_ROLE {
+            return Err(format!(
+                "[methods].{role}: at most {} cards",
+                crate::methods::MAX_CARDS_PER_ROLE
+            ));
+        }
+    }
     for c in &f.check {
         ids::check_name(&c.name)?;
         if c.repo.is_empty() || c.repo.len() > 128 || c.repo.contains(char::is_whitespace) {
@@ -198,11 +219,9 @@ pub fn parse(text: &str) -> Result<Config, String> {
             "runaway_per_call_usd",
         )?,
         auth,
-        keep_plugins: f.claude.keep_plugins.unwrap_or_else(|| {
-            ["haruspex", "mattpocock-skills", "ecc"]
-                .map(String::from)
-                .to_vec()
-        }),
+        keep_plugins: crate::packs::keep(f.claude.keep_plugins, &f.skill_pack),
+        skill_packs: f.skill_pack,
+        methods: f.methods,
         checks: f.check,
         shift: crate::shift::config::shift(f.shift, f.intake)?,
         repos: f.repo,
@@ -259,6 +278,58 @@ mod tests {
         assert!(c.haruspex.is_none());
         let c = parse("[limits]\nmax_calls_per_task = 400\nrunaway_per_call_usd = 5\n").unwrap();
         assert_eq!((c.max_calls_per_task, c.runaway_per_call_usd), (60, 5));
+    }
+
+    #[test]
+    fn skill_packs_shape_the_kept_plugins_and_methods_are_checked_at_load() {
+        let c = parse("").unwrap();
+        assert_eq!(c.keep_plugins, crate::packs::DEFAULT_KEEP);
+        assert!(c.skill_packs.is_empty() && c.methods.is_empty());
+        let c = parse(
+            "[[skill_pack]]\nplugin = \"pstack\"\nversion = \"0.15.51\"\n\
+             [[skill_pack]]\nplugin = \"mattpocock-skills\"\nversion = \"1.3.1\"\ninvoke = [\"tdd\"]\n\
+             [methods]\nworker = [\"a\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.keep_plugins, crate::packs::DEFAULT_KEEP);
+        assert_eq!(c.skill_packs[1].invoke, ["tdd"]);
+        assert_eq!(c.methods["worker"], ["a"]);
+        for (text, why) in [
+            ("[methods]\nboss = []\n", "not a role"),
+            (
+                "[methods]\nworker = [\"a\",\"b\",\"c\",\"d\",\"e\"]\n",
+                "at most 4",
+            ),
+            (
+                "[[skill_pack]]\nplugin = \"a b\"\nversion = \"1\"\n",
+                "plugin name",
+            ),
+            ("[[skill_pack]]\nplugin = \"a\"\n", "version"),
+        ] {
+            assert!(parse(text).unwrap_err().contains(why), "{why}");
+        }
+    }
+
+    #[test]
+    fn skill_packs_and_methods_parse_and_shape_the_kept_plugins() {
+        let c = parse(
+            "[[skill_pack]]\nplugin = \"mattpocock-skills\"\nversion = \"1.3.1\"\ninvoke = [\"tdd\"]\n\
+             [[skill_pack]]\nplugin = \"pstack\"\nversion = \"0.15.51\"\n\
+             [methods]\nworker = [\"a\", \"b\"]\n",
+        )
+        .unwrap();
+        assert_eq!(c.skill_packs.len(), 2);
+        assert_eq!(c.methods["worker"], ["a", "b"]);
+        assert_eq!(c.keep_plugins, ["haruspex", "mattpocock-skills", "ecc"]);
+        assert!(parse("[methods]\nboss = []\n")
+            .unwrap_err()
+            .contains("not a role"));
+        assert!(
+            parse("[methods]\nworker = [\"a\",\"b\",\"c\",\"d\",\"e\"]\n")
+                .unwrap_err()
+                .contains("at most 4")
+        );
+        assert!(parse("[[skill_pack]]\nplugin = \"a b\"\nversion = \"1\"\n").is_err());
     }
 
     #[test]
