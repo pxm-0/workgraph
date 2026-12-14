@@ -46,6 +46,18 @@ struct File {
     /// Role name → method cards turned on for it (design v2 §8).
     #[serde(default)]
     methods: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    review: ReviewFile,
+    #[serde(default)]
+    perf: Perf,
+}
+
+/// `[review]`: the specialist cards the kernel may add to a review (design v2 §5).
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct ReviewFile {
+    #[serde(default)]
+    specialists: Vec<String>,
 }
 
 /// The pinned Haruspex CLI: absolute path and sha256 (design §9.1).
@@ -90,6 +102,46 @@ pub struct CheckEntry {
     pub name: String,
     pub project: String,
     pub factory: String,
+    /// `bench`: the check prints a number the perf playbook compares (design v2 §4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+}
+
+/// `[perf]`: how the kernel judges a perf task's bench (design v2 §4).
+#[derive(Deserialize, Clone, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Perf {
+    /// The fraction the final median must beat the base median by (0.05 is 5%).
+    #[serde(default = "Perf::default_min_gain")]
+    pub min_gain: f64,
+    /// Bench runs per tree; the median is compared.
+    #[serde(default = "Perf::default_runs")]
+    pub runs: u32,
+    /// `lower` (a time or a size) or `higher` (a throughput) is better.
+    #[serde(default = "Perf::default_better")]
+    pub better: String,
+}
+
+impl Perf {
+    fn default_min_gain() -> f64 {
+        0.05
+    }
+    fn default_runs() -> u32 {
+        5
+    }
+    fn default_better() -> String {
+        "lower".into()
+    }
+}
+
+impl Default for Perf {
+    fn default() -> Perf {
+        Perf {
+            min_gain: Perf::default_min_gain(),
+            runs: Perf::default_runs(),
+            better: Perf::default_better(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -116,6 +168,9 @@ pub struct Config {
     pub skill_packs: Vec<crate::packs::SkillPack>,
     /// Role name → the method cards the owner turned on for it (design v2 §8).
     pub methods: BTreeMap<String, Vec<String>>,
+    /// The owner's pool of review specialist cards; the kernel picks from it per review.
+    pub specialists: Vec<String>,
+    pub perf: Perf,
 }
 
 fn abs_tool(name: &str, v: Option<String>, default: &str) -> Result<String, String> {
@@ -147,6 +202,29 @@ pub fn parse(text: &str) -> Result<Config, String> {
     }
     let auth = providers::load(&f.providers, &f.auth)?;
     crate::packs::validate(&f.skill_pack)?;
+    if !(0.0..1.0).contains(&f.perf.min_gain) || !(3..=15).contains(&f.perf.runs) {
+        return Err("[perf]: min_gain must be in [0, 1) and runs in 3..=15".into());
+    }
+    if f.perf.better != "lower" && f.perf.better != "higher" {
+        return Err("[perf].better must be \"lower\" or \"higher\"".into());
+    }
+    if let Some(c) = f
+        .check
+        .iter()
+        .find(|c| c.kind.as_ref().is_some_and(|k| k != "bench"))
+    {
+        return Err(format!("[[check]] {}: kind must be \"bench\"", c.name));
+    }
+    if let Some(n) = f
+        .review
+        .specialists
+        .iter()
+        .find(|n| !crate::specialists::known(n))
+    {
+        return Err(format!(
+            "[review].specialists: {n:?} is not a specialist card"
+        ));
+    }
     for (role, cards) in &f.methods {
         if !crate::methods::ROLES.contains(&role.as_str()) {
             return Err(format!("[methods].{role}: not a role"));
@@ -222,6 +300,8 @@ pub fn parse(text: &str) -> Result<Config, String> {
         keep_plugins: crate::packs::keep(f.claude.keep_plugins, &f.skill_pack),
         skill_packs: f.skill_pack,
         methods: f.methods,
+        specialists: f.review.specialists,
+        perf: f.perf,
         checks: f.check,
         shift: crate::shift::config::shift(f.shift, f.intake)?,
         repos: f.repo,

@@ -83,3 +83,60 @@ fn without_packs_the_matt_pocock_skills_stay_allowed() {
     assert!(argv.contains("Skill(mattpocock-skills:tdd)"), "{argv}");
     assert!(!o.journal.iter().any(|e| e["kind"] == "skill_pack_drift"));
 }
+
+const POOL: &str = "[review]\nspecialists = [\"gstack-spec-security\", \"gstack-spec-api-contract\", \"gstack-spec-testing\", \"gstack-spec-cross-cutting\"]\n";
+
+/// Design v2 §5: the kernel picks review specialists from the change's files, never an agent.
+#[test]
+fn the_kernel_adds_specialists_for_the_files_a_review_sees() {
+    let big: &'static str = Box::leak(
+        (0..250)
+            .map(|i| format!("+line {i}\n"))
+            .collect::<String>()
+            .into_boxed_str(),
+    );
+    let o = run(Opts {
+        units: vec![unit("b", json!({ "files": ["src/session/store.js"] }))],
+        changed: [("check:L1", vec!["src/session/store.js"])]
+            .into_iter()
+            .collect(),
+        diffs: [("check:L1", big)].into_iter().collect(),
+        config_extra: POOL.into(),
+        ..Opts::default()
+    });
+    let review = o.prompt("review#1");
+    assert!(review.contains("Specialist notes"), "{review}");
+    assert!(review.contains("### gstack-spec-security (from gstack)"));
+    assert!(review.contains("### gstack-spec-testing (from gstack)"));
+    assert!(review.contains("### gstack-spec-cross-cutting (from gstack)"));
+    assert!(!review.contains("gstack-spec-api-contract"));
+    assert!(!o.prompt("work:b").contains("Specialist notes"));
+    let picked: Vec<_> = o
+        .journal
+        .iter()
+        .filter(|e| e["kind"] == "specialists")
+        .collect();
+    assert_eq!(picked[0]["diff_lines"], 250);
+}
+
+#[test]
+fn without_a_pool_a_review_gets_no_specialists() {
+    let o = run(Opts {
+        units: vec![unit("b", json!({ "files": ["src/session/store.js"] }))],
+        changed: [("check:L1", vec!["src/session/store.js"])]
+            .into_iter()
+            .collect(),
+        ..Opts::default()
+    });
+    assert!(!o.prompt("review#1").contains("Specialist notes"));
+}
+
+#[test]
+#[should_panic(expected = "is not a specialist card")]
+fn a_pool_naming_an_unknown_specialist_is_refused_at_load() {
+    run(Opts {
+        units: vec![unit("b", json!({}))],
+        config_extra: "[review]\nspecialists = [\"pstack-unslop\"]\n".into(),
+        ..Opts::default()
+    });
+}

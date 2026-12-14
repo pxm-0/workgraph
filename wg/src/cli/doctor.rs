@@ -249,13 +249,20 @@ fn packs_and_methods(
             ),
         ));
     }
-    let methods = cards.and_then(|c| crate::methods::check(&cfg.methods, &c));
+    let methods = cards.and_then(|c| {
+        crate::methods::check(&cfg.methods, &c)?;
+        crate::specialists::check(&cfg.specialists, &c)
+    });
     out.push(match methods {
         Ok(()) => (
             "methods".into(),
             true,
             "error",
-            format!("{} roles with cards on", cfg.methods.len()),
+            format!(
+                "{} roles with cards on, {} review specialists in the pool",
+                cfg.methods.len(),
+                cfg.specialists.len()
+            ),
         ),
         Err(e) => ("methods".into(), false, "error", e),
     });

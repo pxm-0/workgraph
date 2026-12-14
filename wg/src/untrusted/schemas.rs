@@ -95,7 +95,8 @@ pub fn schema(id: SchemaId) -> Value {
                 )),
                 "proposals": list(obj(
                     json!({ "category": { "type": "string", "enum": ["automated-check", "coding-standard", "navigation", "haruspex-profile", "factory"] },
-                            "proposal": s(), "evidence": s(), "sig": s(), "checkName": s() }),
+                            "proposal": s(), "evidence": s(), "sig": s(), "checkName": s(),
+                            "level": { "type": "string", "enum": ["architecture", "type", "lint", "test", "doc"] } }),
                     &["category", "proposal", "evidence"],
                 )),
             }),

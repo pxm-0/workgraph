@@ -36,6 +36,15 @@ pub struct RunMeta {
     /// A bugfix's repro or a refactor's pin, and whether the kernel saw it hold (design v2 §4.1).
     #[serde(default)]
     pub proof: Option<ProofMeta>,
+    /// A perf task's bench: the tree its final median beat the base at, if any.
+    #[serde(default)]
+    pub bench: Option<BenchMeta>,
+}
+
+#[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]
+pub struct BenchMeta {
+    pub check: String,
+    pub held_at: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Default, Clone, Debug, PartialEq)]

@@ -165,7 +165,8 @@ fn enforcer(r: &Rule) -> Value {
 }
 
 fn proposal(p: &wg_factory::api::Proposal) -> Value {
-    let mut v = json!({ "category": p.category, "proposal": p.proposal, "evidence": p.evidence });
+    let mut v = json!({ "category": p.category, "proposal": p.proposal, "evidence": p.evidence,
+                        "level": p.level.name() });
     if let Some(sig) = &p.sig {
         v["sig"] = json!(sig);
     }

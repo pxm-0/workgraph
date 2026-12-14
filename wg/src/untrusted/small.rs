@@ -4,7 +4,9 @@ use super::{escalation, from_value, Ctx, WireEscalation};
 use crate::ids::one_line;
 use serde::Deserialize;
 use serde_json::Value;
-use wg_factory::api::{Added, Assign, Challenge, Learn, Proposal, RuleDraft, Scope, Work};
+use wg_factory::api::{
+    Added, Assign, Challenge, FixLevel, Learn, Proposal, RuleDraft, Scope, Work,
+};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -115,6 +117,8 @@ struct WireProposal {
     sig: Option<String>,
     #[serde(default, rename = "checkName")]
     check_name: Option<String>,
+    #[serde(default)]
+    level: Option<String>,
 }
 
 /// The retro categories, plus `factory` (something workgraph itself did badly, design §10.4):
@@ -179,7 +183,19 @@ pub fn learn(v: &Value, ctx: &Ctx) -> Result<Learn, String> {
                     )
                 }
             }
+            // An automated check is enforced by a tool, so it is never `doc`; unlabelled, it is a
+            // lint and anything else is prose.
+            let level = match p.level.as_deref() {
+                None if p.category == "automated-check" => FixLevel::Lint,
+                None => FixLevel::Doc,
+                Some(l) => FixLevel::parse(l)
+                    .ok_or_else(|| "a proposal has an unknown fix level".to_string())?,
+            };
+            if p.category == "automated-check" && level == FixLevel::Doc {
+                return Err("an automated-check proposal cannot be doc level".to_string());
+            }
             Ok(Proposal {
+                level,
                 category: p.category,
                 proposal: one_line(&p.proposal, 1000),
                 evidence: one_line(&p.evidence, 1000),
@@ -277,5 +293,37 @@ mod tests {
         assert!(learn(&bad_name, &ctx()).unwrap_err().contains("check name"));
         let unknown = json!({ "rules": [], "proposals": [prop("automated-check", "other")] });
         assert!(learn(&unknown, &ctx()).unwrap_err().contains("did not fix"));
+    }
+
+    #[test]
+    fn a_proposal_carries_a_fix_level_and_a_check_is_never_doc() {
+        let level = |c: &str, l: Option<&str>| {
+            let mut p = json!({ "category": c, "proposal": "p", "evidence": "e" });
+            if let Some(l) = l {
+                p["level"] = json!(l);
+            }
+            learn(&json!({ "rules": [], "proposals": [p] }), &ctx())
+        };
+        assert_eq!(
+            level("automated-check", None).unwrap().proposals[0].level,
+            FixLevel::Lint
+        );
+        assert_eq!(
+            level("navigation", None).unwrap().proposals[0].level,
+            FixLevel::Doc
+        );
+        assert_eq!(
+            level("coding-standard", Some("architecture"))
+                .unwrap()
+                .proposals[0]
+                .level,
+            FixLevel::Architecture
+        );
+        assert!(level("automated-check", Some("doc"))
+            .unwrap_err()
+            .contains("cannot be doc"));
+        assert!(level("navigation", Some("vibes"))
+            .unwrap_err()
+            .contains("unknown fix level"));
     }
 }

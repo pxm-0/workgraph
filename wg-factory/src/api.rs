@@ -302,6 +302,44 @@ pub struct Proposal {
     pub sig: Option<String>,
     /// With `sig`: the name the owner should approve the check under.
     pub check_name: Option<String>,
+    /// How the fix holds: `Doc` is prose, every other level is enforced by a tool.
+    pub level: FixLevel,
+}
+
+/// `/correct`'s fix levels, strongest first (design v2 §4.3). A failure that recurred under a
+/// written rule needs one above `Doc`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum FixLevel {
+    Architecture,
+    Type,
+    Lint,
+    Test,
+    #[default]
+    Doc,
+}
+
+impl FixLevel {
+    pub const ALL: [FixLevel; 5] = [
+        FixLevel::Architecture,
+        FixLevel::Type,
+        FixLevel::Lint,
+        FixLevel::Test,
+        FixLevel::Doc,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            FixLevel::Architecture => "architecture",
+            FixLevel::Type => "type",
+            FixLevel::Lint => "lint",
+            FixLevel::Test => "test",
+            FixLevel::Doc => "doc",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<FixLevel> {
+        FixLevel::ALL.into_iter().find(|l| l.name() == s)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

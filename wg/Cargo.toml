@@ -130,3 +130,7 @@ path = "tests/eval_arm.rs"
 [[test]]
 name = "proof_flow"
 path = "tests/proof_flow.rs"
+
+[[test]]
+name = "ladder_flow"
+path = "tests/ladder_flow.rs"

@@ -23,13 +23,17 @@ pub fn config(args: &[String]) -> Result<Value, String> {
 /// so the owner's file keeps its comments and history.
 fn allow_check(args: &[String]) -> Result<Value, String> {
     let a = parse(args, &[])?;
-    a.only(&["repo", "name", "cmd", "factory-cmd"])?;
+    a.only(&["repo", "name", "cmd", "factory-cmd", "kind"])?;
     let entry = CheckEntry {
         repo: a.need("repo")?.to_string(),
         name: a.need("name")?.to_string(),
         project: a.need("cmd")?.to_string(),
         factory: a.need("factory-cmd")?.to_string(),
+        kind: a.get("kind").map(str::to_string),
     };
+    if entry.kind.as_deref().is_some_and(|k| k != "bench") {
+        return Err("--kind must be bench".into());
+    }
     let dirs = Dirs::from_env()?;
     let path = dirs.config();
     let existing = match std::fs::read_to_string(&path) {

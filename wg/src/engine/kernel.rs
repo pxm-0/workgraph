@@ -60,6 +60,12 @@ pub struct Kernel {
     pub worked: Vec<String>,
     /// Review findings' repros the kernel reran, proven or refuted (design v2 §4.2).
     pub review_repros: Vec<super::qa_proof::ReviewRepro>,
+    /// Sigs memory already held a rule for when the run started.
+    pub memory_sigs: Vec<String>,
+    /// Failures that came back under a written rule and got no fix above `doc` (design v2 §4.3).
+    pub ladder: Vec<(String, String)>,
+    /// A perf task's bench measurements (design v2 §4).
+    pub bench: Option<super::bench::Bench>,
 }
 
 fn esc(id: &str, question: String, recommendation: &str) -> Escalation {
@@ -126,6 +132,30 @@ impl Kernel {
         Some(held)
     }
 
+    /// `/correct`'s ladder: a failure that came back although memory held a rule for it shows
+    /// prose did not hold, so Learn must propose a fix above `doc` for its sig. Each sig without
+    /// one is recorded for the report; nothing is refused on the Learner's word alone.
+    pub fn record_ladder(&mut self, l: &wg_factory::api::Learn) -> &[(String, String)] {
+        use wg_factory::api::FixLevel;
+        self.ladder = self
+            .seen_sigs
+            .iter()
+            .filter(|sig| self.memory_sigs.contains(sig))
+            .filter(|sig| {
+                !l.proposals
+                    .iter()
+                    .any(|p| p.sig.as_ref() == Some(*sig) && p.level != FixLevel::Doc)
+            })
+            .map(|sig| {
+                (
+                    sig.clone(),
+                    "a rule for this failure was already in memory and it came back; prose did not hold, so it needs a check (lint, test or type) or an architecture change".to_string(),
+                )
+            })
+            .collect();
+        &self.ladder
+    }
+
     /// Records the Reading: risk view, CHECKS pin, accepted-risk escalations, contract snapshot.
     pub fn after_read(&mut self, ctx: &RunCtx, r: &Reading) -> Result<(), String> {
         self.reading = Some(r.clone());
@@ -155,6 +185,9 @@ impl Kernel {
             .filter_map(|c| c.as_str().map(str::to_string))
             .collect();
         if let Some(e) = self.checks_escalation(ctx, r)? {
+            escalations.push(e);
+        }
+        if let Some(e) = super::bench::after_read(ctx, self, r) {
             escalations.push(e);
         }
         if let Some(p) = &r.proof {
@@ -391,10 +424,16 @@ impl Kernel {
     }
 
     /// The latest results pass for every gate check at `tree`.
-    /// A task with a proof is verified only once the proof held.
+    /// A task with a proof is verified only once the proof held, and a perf task only once its
+    /// bench, measured at `tree`, beat the base.
     pub fn verified_at(&self, tree: &str) -> bool {
         let proved = self.proof().is_none() || self.proof_held == Some(true);
-        proved && !self.gate.is_empty() && self.passed_at(&self.gate, tree)
+        let perf = self
+            .reading
+            .as_ref()
+            .is_some_and(|r| r.playbook == wg_factory::api::Playbook::Perf);
+        let faster = !perf || self.bench.as_ref().is_some_and(|b| b.held_at(tree));
+        proved && faster && !self.gate.is_empty() && self.passed_at(&self.gate, tree)
     }
 
     /// The latest results pass for every QA check at `tree` (none when the chain has no QA set).

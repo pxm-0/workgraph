@@ -181,3 +181,57 @@ fn a_refuted_review_repro_is_recorded_and_the_finding_still_blocks() {
     assert!(fix.contains("empty input crashes"));
     assert!(!fix.contains("npm test -- -t empty"), "{fix}");
 }
+
+const BENCH: &str = "[[check]]\nrepo = \"o/r\"\nname = \"bench\"\nproject = \"npm run bench\"\nfactory = \"npm run bench\"\nkind = \"bench\"\n[perf]\nmin_gain = 0.1\nruns = 3\n";
+
+fn perf(config_extra: &str, final_ms: f64) -> Out {
+    run(Opts {
+        units: vec![unit("b", json!({}))],
+        checks: CHECKS.to_vec(),
+        config_extra: config_extra.into(),
+        checker: Arc::new(move |label: &str, cmd: &str, _| {
+            (cmd == "npm run bench").then(|| {
+                let ms = if label == "bench:base" {
+                    100.0
+                } else {
+                    final_ms
+                };
+                format!("PASS:warmup\nmean {ms}ms\n")
+            })
+        }),
+        reading_extra: json!({ "playbook": "perf" }),
+        ..Opts::default()
+    })
+}
+
+#[test]
+fn a_perf_task_is_verified_only_when_its_bench_beats_the_base() {
+    let fast = perf(BENCH, 80.0);
+    let b = &fast.result["haruspex"]["bench"];
+    assert_eq!(
+        (b["base"].as_f64(), b["final"].as_f64()),
+        (Some(100.0), Some(80.0)),
+        "{}",
+        fast.result
+    );
+    assert_eq!(fast.result["verified"], true, "{}", fast.result);
+    let slow = perf(BENCH, 95.0);
+    assert_eq!(
+        slow.result["verified"], false,
+        "5% is under the 10% asked for"
+    );
+    let labels: Vec<&str> = slow
+        .journal
+        .iter()
+        .filter(|e| e["kind"] == "bench")
+        .filter_map(|e| e["label"].as_str())
+        .collect();
+    assert_eq!(labels, ["bench:base", "bench:final"]);
+}
+
+#[test]
+fn a_perf_task_without_a_bench_check_asks_the_owner() {
+    let o = perf("", 80.0);
+    assert_eq!(o.result["status"], "needs_decision", "{}", o.result);
+    assert!(o.result.to_string().contains("BENCH"));
+}

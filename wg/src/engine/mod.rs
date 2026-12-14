@@ -1,5 +1,6 @@
 //! The engine driver: runs the factory's step loop, validates every command, and executes it.
 
+pub mod bench;
 pub mod command_check;
 pub mod convert;
 pub mod driver;

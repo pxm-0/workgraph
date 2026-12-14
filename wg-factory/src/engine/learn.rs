@@ -305,6 +305,7 @@ mod tests {
                     evidence: String::from("e"),
                     sig: Some(String::from("new")),
                     check_name: Some(String::from(check_name)),
+                    level: crate::api::FixLevel::Lint,
                 }],
             }),
             true,

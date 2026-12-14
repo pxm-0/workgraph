@@ -310,8 +310,12 @@ impl CheckExec for FakeChecks {
         let mut seen = self.seen.lock().unwrap();
         let n = seen.entry((label.into(), cmd.into())).or_insert(0);
         *n += 1;
+        // `PASS:<output>` passes with that output (a bench printing its number).
         Ok(match (self.checker)(label, cmd, *n) {
-            Some(out) => (1, out),
+            Some(out) => match out.strip_prefix("PASS:") {
+                Some(pass) => (0, pass.to_string()),
+                None => (1, out),
+            },
             None => (0, "ok".into()),
         })
     }

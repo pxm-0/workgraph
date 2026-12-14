@@ -86,7 +86,10 @@ struct Loop<'a> {
 pub fn run_task(ctx: &RunCtx, start: Start, step: Step) -> Result<Ran, String> {
     // A card the owner turned on must exist and fit its role before any call is paid for.
     crate::methods::cards(ctx.assets.methods())
-        .and_then(|c| crate::methods::check(&ctx.cfg.methods, &c))
+        .and_then(|c| {
+            crate::methods::check(&ctx.cfg.methods, &c)?;
+            crate::specialists::check(&ctx.cfg.specialists, &c)
+        })
         .map_err(|e| format!("method cards: {e}"))?;
     let mut k = Kernel {
         decided: start.decisions.iter().map(|d| d.id.clone()).collect(),
@@ -95,6 +98,13 @@ pub fn run_task(ctx: &RunCtx, start: Start, step: Step) -> Result<Ran, String> {
         initializing: start.initializing,
         start_branch: start.start_branch.clone(),
         baseline_floor: start.baseline_floor.clone(),
+        memory_sigs: start
+            .memory
+            .memory
+            .rules
+            .iter()
+            .map(|r| r.sig.clone())
+            .collect(),
         approvals: ctx.ports.hx.approvals()?,
         managed: ctx.ports.hx.managed_hash()?,
         tainted: start.tainted_earlier
@@ -297,6 +307,7 @@ impl Loop<'_> {
             }
             Command::Publish { title } => {
                 j.append("command", json!({ "what": "publish" }))?;
+                super::bench::at_final(self.ctx, &mut self.k)?;
                 let r = match &self.publish {
                     Some(def) => super::publish::publish(self.ctx, &self.k, def, &title),
                     None => Err("the pipeline has no publish stage".into()),
@@ -359,7 +370,10 @@ impl Loop<'_> {
                 j.append("parked", json!({ "human": gate, "ask": ask }))?;
                 Ok(Some(End::AwaitingOwner { gate, ask }))
             }
-            Command::Finish(o) => Ok(Some(End::Finish(o))),
+            Command::Finish(o) => {
+                super::bench::at_final(self.ctx, &mut self.k)?;
+                Ok(Some(End::Finish(o)))
+            }
         }
     }
 
@@ -410,6 +424,7 @@ impl Loop<'_> {
                     if self.k.nothing_verifies() {
                         return Ok(Some(End::NeedsDecision(vec![self.k.baseline_escalation()])));
                     }
+                    super::bench::base(self.ctx, &mut self.k)?;
                 } else if label.starts_with("prove:") {
                     let held = self.k.record_proof(&results);
                     self.ctx.journal.append(
@@ -635,6 +650,13 @@ impl Loop<'_> {
                     .push_back(Event::KernelEscalations(self.k.kernel_only()));
             }
             (Role::Reader, Ok(Reply::Reading(r))) => self.k.reading = Some(r.clone()),
+            (Role::Learner, Ok(Reply::Learn(l))) => {
+                for (sig, why) in self.k.record_ladder(l).to_vec() {
+                    self.ctx
+                        .journal
+                        .append("fix_ladder", json!({ "sig": sig, "why": why }))?;
+                }
+            }
             (Role::Challenger, Ok(Reply::Challenge(ch))) => {
                 self.k.challenge_escalations = ch.escalations.clone();
                 self.k.challenge_added = ch.added.clone();

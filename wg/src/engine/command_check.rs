@@ -129,8 +129,11 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
     let hx = format!("python3 {}", ctx.haruspex_cli);
     let cards = crate::methods::cards(ctx.assets.methods()).map_err(refuse)?;
     let playbook = k.reading.as_ref().map(|r| r.playbook.name());
-    let methods =
+    let mut methods =
         crate::methods::block(c.role, playbook, &ctx.cfg.methods, &cards).map_err(refuse)?;
+    if c.role == Role::Reviewer && !ctx.cfg.specialists.is_empty() {
+        methods.push_str(&specialists(ctx, &c.label, playbook, &cards).map_err(refuse)?);
+    }
     let prompt = crate::render::render(template, &c.vars, &[("hx", hx), ("methods", methods)])
         .map_err(refuse)?;
     let approved: Vec<String> = approved(ctx, k, c.role == Role::QaExplorer)
@@ -204,6 +207,23 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
         },
         task: task_id,
     })
+}
+
+/// The specialist cards for this review, chosen from the change's files (design v2 §5).
+fn specialists(
+    ctx: &RunCtx,
+    label: &str,
+    playbook: Option<&str>,
+    cards: &std::collections::BTreeMap<String, crate::methods::Card>,
+) -> Result<String, String> {
+    let files = ctx.ports.repo.changed()?;
+    let lines = crate::specialists::diff_lines(&ctx.ports.repo.diff(&files)?);
+    let picked = crate::specialists::pick(&ctx.cfg.specialists, &files, lines, playbook);
+    ctx.journal.append(
+        "specialists",
+        serde_json::json!({ "label": label, "picked": picked, "diff_lines": lines }),
+    )?;
+    Ok(crate::specialists::block(&picked, cards))
 }
 
 /// Check names must be known; the kernel then runs its own set, whatever the factory listed: the

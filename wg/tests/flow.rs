@@ -74,7 +74,7 @@ fn t01_graph_reading_challenge_parallel_layer_blamed_fix_dependent_unit_review_m
     assert_eq!(
         o.result["haruspex"],
         json!({ "taskId": "T-001", "initialized": true, "risk": "medium", "playbook": "feature",
-                "proof": null, "challengeAdded": [] })
+                "bench": null, "proof": null, "challengeAdded": [] })
     );
 }
 
@@ -432,7 +432,8 @@ fn t13_review_rejection_one_fix_round_on_the_named_unit_recheck_rereview_proposa
     assert_eq!(o.result["reviewed"], true);
     assert_eq!(
         o.result["proposals"],
-        json!([{ "category": "automated-check", "proposal": "lint rule", "evidence": "RF-1" }])
+        json!([{ "category": "automated-check", "proposal": "lint rule", "evidence": "RF-1",
+                  "level": "lint" }])
     );
 }
 

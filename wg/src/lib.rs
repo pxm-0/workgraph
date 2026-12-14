@@ -29,6 +29,7 @@ pub mod sandbox;
 pub mod scratch;
 pub mod selfimprove;
 pub mod shift;
+pub mod specialists;
 pub mod state_dirs;
 pub mod tokens;
 pub mod tokens_store;
