@@ -19,6 +19,13 @@ A Claude Code plugin that runs a coding task as a graph under a
 | Learn | sonnet, then `wg` | Score the rules in play, turn fixed failures into rules, and propose guardrails in the `mattpocock-skills:retro` style (never applied unasked). A mechanical failure gets an automated-check proposal with a check name, and its rule is kept only as a stopgap, listed every run and retired once you approve a check under that name. The kernel validates and writes the memory |
 | You | `wg finalize --run`, no model | Approve the build gate and commit. One command commits, records the gates, runs Haruspex `verify` and the verification gate; a PR opens only if it passes |
 
+**w-mode.** `/workgraph:w on` turns workgraph on for the current repo: from then on, a prompt
+there that asks for a code change runs through `/workgraph:work` without typing it, and a question
+or a review is answered as usual. Claude says which it chose before it starts. Start a prompt with
+`raw:` to skip w-mode once; `/workgraph:w off` turns it off, `/workgraph:w status` lists where it
+is on, and `/workgraph:w` alone toggles. It is per repo, kept in `~/.workgraph/wmode.json` by a
+`UserPromptSubmit` hook (`hooks/wmode.py`), and never fires inside a factory stage (`WG_AGENT`).
+
 **Risk policy.** Everything below critical is mitigated without asking: assumptions are validated
 in code or given a reversible default, and high-severity failure modes get a criterion and a test.
 Agents never accept high or critical risk; those are escalated. Risky units (migrations, deletes,

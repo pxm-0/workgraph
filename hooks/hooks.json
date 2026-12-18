@@ -1,0 +1,16 @@
+{
+  "description": "w-mode: while /workgraph:w is on for a repo, coding prompts there run through /workgraph:work",
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/hooks/wmode.py\" hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
