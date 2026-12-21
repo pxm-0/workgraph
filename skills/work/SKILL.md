@@ -81,8 +81,11 @@ and marked "(Recommended)", using AskUserQuestion (up to 4 questions per call).
 
 Then write the answers as `[{"id": <escalation id>, "answer": <the user's answer in their words>}]`
 and `userChangesBefore` as a JSON array to scratch files and rerun with `--task-id <taskId>
---initialized --user-changes-file <f> --decisions-file <f>`. Repeat until the status is no longer
-`needs_decision`.
+--initialized --user-changes-file <f> --decisions-file <f> --replay-run <runId>`, where `runId`
+is the run that just returned `needs_decision`. When every answer is `CHECKS`, `BASELINE` or
+`DIRTY` and nothing was committed or edited since, the rerun reuses that run's Reading and
+challenge instead of paying for them again (the journal says `planning from scratch` and why when
+it cannot). Repeat until the status is no longer `needs_decision`.
 
 ## 5. If it returns `parked` or `failed`
 

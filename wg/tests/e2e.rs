@@ -274,3 +274,73 @@ fn finalize_run_refuses_when_the_tree_moved_or_inside_an_agent() {
     assert_eq!(code, 2);
     assert!(fin["error"].as_str().unwrap().contains("no finished run"));
 }
+
+#[test]
+fn a_rerun_after_checks_replays_the_reading_instead_of_paying_for_it_again() {
+    let Ok(cli) = std::env::var("HARUSPEX_CLI") else {
+        eprintln!("skipped: set HARUSPEX_CLI=/abs/path/haruspex.py to run the e2e test");
+        return;
+    };
+    let t = toy("replay", &cli);
+    let cfg = t.home.join(".workgraph/factory.toml");
+    let full = fs::read_to_string(&cfg).unwrap();
+    let (unapproved, _) = full.split_once("\n\n[[check]]").unwrap();
+    fs::write(&cfg, format!("{unapproved}\n")).unwrap();
+    let first = run(&t);
+    assert_eq!(first["status"], "needs_decision", "{first}");
+    assert_eq!(first["escalations"][0]["id"], "CHECKS");
+    let first_dir = PathBuf::from(first["logDir"].as_str().unwrap());
+    let started = |dir: &Path, label: &str| {
+        lines(&dir.join("journal.jsonl"))
+            .iter()
+            .filter(|e| e["kind"] == "llm_started" && e["label"] == label)
+            .count()
+    };
+    assert_eq!(
+        started(&first_dir, "challenge"),
+        0,
+        "CHECKS stops before the challenge"
+    );
+
+    fs::write(&cfg, &full).unwrap();
+    let base = t.repo.parent().unwrap();
+    let decisions = base.join("decisions.json");
+    fs::write(&decisions, r#"[{"id":"CHECKS","answer":"allow test"}]"#).unwrap();
+    // As the skill does: the first run's userChangesBefore, not the tree its Reading left.
+    let changes = base.join("changes.json");
+    fs::write(&changes, first["userChangesBefore"].to_string()).unwrap();
+    let task = base.join("task.txt");
+    let (code, out) = wg(
+        &t,
+        &[
+            "run",
+            "--task-file",
+            task.to_str().unwrap(),
+            "--task-id",
+            first["taskId"].as_str().unwrap(),
+            "--initialized",
+            "--decisions-file",
+            decisions.to_str().unwrap(),
+            "--user-changes-file",
+            changes.to_str().unwrap(),
+            "--replay-run",
+            first["runId"].as_str().unwrap(),
+        ],
+    );
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["status"], "ready_for_review", "{out}");
+    let dir = PathBuf::from(out["logDir"].as_str().unwrap());
+    let warnings: Vec<Value> = lines(&dir.join("journal.jsonl"))
+        .into_iter()
+        .filter(|e| e["kind"] == "warning")
+        .collect();
+    assert_eq!(
+        started(&dir, "read"),
+        0,
+        "the Reading is replayed, not paid for: {warnings:?}"
+    );
+    assert!(lines(&dir.join("journal.jsonl"))
+        .iter()
+        .any(|e| e["kind"] == "llm_replayed" && e["label"] == "read"));
+    assert_eq!(started(&dir, "challenge"), 1);
+}

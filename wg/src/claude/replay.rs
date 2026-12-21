@@ -4,7 +4,8 @@
 //! same validators, so a replayed answer is trusted exactly as much as a live one. A run whose guard
 //! log holds an incident never replays.
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -40,7 +41,65 @@ pub fn versions(journal: &[Value]) -> Option<(String, String)> {
     ))
 }
 
+/// Decisions a rerun may carry and still reuse the earlier run's Reading and challenge: the owner
+/// answers each outside the plan (an allowed check, a fixed baseline, edits on top of dirty files).
+pub const MECHANICAL: &[&str] = &["CHECKS", "BASELINE", "DIRTY"];
+
+/// The labels a planning replay keeps: the Reading, its gate retry and the challenge.
+const PLANNING: &[&str] = &[
+    "read",
+    "read!retry",
+    "read!gate",
+    "challenge",
+    "challenge!retry",
+];
+
+/// What `run_started` records so a rerun can tell it plans the same thing.
+pub fn planning_stamp(task: &str, head: &str, user_changes: &[String]) -> Value {
+    json!({
+        "task_sha256": format!("{:x}", Sha256::digest(task.as_bytes())),
+        "head": head,
+        "user_changes": user_changes,
+    })
+}
+
 impl Replay {
+    /// The Reading and challenge `run_dir` recorded, for a rerun of the same task at the same
+    /// commit and uncommitted files whose decisions are all `MECHANICAL`; else why not.
+    pub fn planning(
+        run_dir: &Path,
+        binary: &str,
+        assets: &str,
+        stamp: &Value,
+        decided: &[String],
+    ) -> Result<Replay, String> {
+        if let Some(d) = decided.iter().find(|d| !MECHANICAL.contains(&d.as_str())) {
+            return Err(format!("decision {d} may change the plan"));
+        }
+        let journal = crate::journal::read(&run_dir.join("journal.jsonl"))?;
+        let started = journal
+            .iter()
+            .find(|e| e["kind"] == "run_started")
+            .ok_or("the run journal has no run_started")?;
+        for key in ["task_sha256", "head", "user_changes"] {
+            if started[key].is_null() || started[key] != stamp[key] {
+                return Err(format!("the earlier run planned another {key}"));
+            }
+        }
+        let r = Replay::load(run_dir, binary, assets)?;
+        let kept: Vec<Recorded> = r
+            .left
+            .into_inner()
+            .map_err(|_| "the replay lock is poisoned")?
+            .into_iter()
+            .filter(|rec| PLANNING.contains(&rec.label.as_str()))
+            .collect();
+        Ok(Replay {
+            from: r.from,
+            left: Mutex::new(kept),
+        })
+    }
+
     pub fn none() -> Replay {
         Replay::default()
     }
@@ -120,13 +179,27 @@ mod tests {
     use serde_json::json;
 
     fn run(name: &str, binary: &str, incident: bool) -> PathBuf {
+        run_with(name, binary, incident, json!({}), &[])
+    }
+
+    fn run_with(
+        name: &str,
+        binary: &str,
+        incident: bool,
+        stamp: Value,
+        more: &[(u64, &str, &str)],
+    ) -> PathBuf {
         let d = std::env::temp_dir().join(format!("wg-replay-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(d.join("logs")).unwrap();
         let j = crate::journal::Journal::open(&d.join("journal.jsonl"), "r-1").unwrap();
-        j.append("run_started", json!({ "binary": binary, "assets": "a1" }))
-            .unwrap();
-        for (seq, label, outcome) in [(2, "read", "ok"), (3, "work:a", "Died"), (4, "read", "ok")] {
+        let mut started = json!({ "binary": binary, "assets": "a1" });
+        if let (Some(s), Some(extra)) = (started.as_object_mut(), stamp.as_object()) {
+            s.extend(extra.clone());
+        }
+        j.append("run_started", started).unwrap();
+        let base = [(2, "read", "ok"), (3, "work:a", "Died"), (4, "read", "ok")];
+        for &(seq, label, outcome) in base.iter().chain(more) {
             j.append("llm_finished", json!({ "label": label, "call_seq": seq, "outcome": outcome, "provider": "subscription" })).unwrap();
             let stem = crate::claude::runner::file_stem(seq, label);
             std::fs::write(
@@ -164,5 +237,57 @@ mod tests {
             .contains("incident"));
         assert!(Replay::load(Path::new("/nonexistent"), "b", "a").is_err());
         assert_eq!(binary_hash().len(), 12);
+    }
+
+    fn planned(name: &str) -> PathBuf {
+        let stamp = planning_stamp("add x", "h1", &["wip.md".to_string()]);
+        run_with(
+            name,
+            "b1",
+            false,
+            stamp,
+            &[
+                (5, "read!gate", "ok"),
+                (6, "challenge", "ok"),
+                (7, "review#1", "ok"),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_mechanical_rerun_replays_only_the_reading_and_challenge() {
+        let stamp = planning_stamp("add x", "h1", &["wip.md".to_string()]);
+        let decided = vec!["CHECKS".to_string(), "BASELINE".to_string()];
+        let r = Replay::planning(&planned("plan"), "b1", "a1", &stamp, &decided).unwrap();
+        assert_eq!(
+            r.len(),
+            4,
+            "read twice, read!gate and challenge; never review#1"
+        );
+        assert_eq!(r.take("challenge").unwrap().stdout, "out6");
+        assert!(r.take("review#1").is_none() && r.take("work:a").is_none());
+    }
+
+    #[test]
+    fn a_planning_decision_or_another_task_commit_or_dirty_set_never_replays() {
+        let stamp = planning_stamp("add x", "h1", &["wip.md".to_string()]);
+        let d = planned("never");
+        let err = |s: &Value, decided: &[&str]| {
+            let decided: Vec<String> = decided.iter().map(|s| s.to_string()).collect();
+            Replay::planning(&d, "b1", "a1", s, &decided).unwrap_err()
+        };
+        assert!(err(&stamp, &["CHECKS", "FM-002"]).contains("FM-002"));
+        let other = |task: &str, head: &str, dirty: &[&str]| {
+            let dirty: Vec<String> = dirty.iter().map(|s| s.to_string()).collect();
+            planning_stamp(task, head, &dirty)
+        };
+        assert!(err(&other("add y", "h1", &["wip.md"]), &[]).contains("task_sha256"));
+        assert!(err(&other("add x", "h2", &["wip.md"]), &[]).contains("head"));
+        assert!(err(&other("add x", "h1", &[]), &[]).contains("user_changes"));
+        let unstamped = run("unstamped", "b1", false);
+        assert!(Replay::planning(&unstamped, "b1", "a1", &stamp, &[]).is_err());
+        assert!(Replay::planning(&d, "b2", "a1", &stamp, &[])
+            .unwrap_err()
+            .contains("version pin"));
     }
 }

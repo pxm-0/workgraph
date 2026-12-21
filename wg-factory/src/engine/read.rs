@@ -102,8 +102,41 @@ pub fn on_read(s: &mut RunState, a: &Answer, out: &mut Vec<Command>) {
         .iter()
         .map(|c| (c.name.clone(), c.command.clone()))
         .collect();
-    let task_id = reading.task_id.clone();
     s.reading = Some(reading);
+    // Mechanical escalations (DIRTY, the kernel's CHECKS, PROOF, BENCH) stop the run before the
+    // challenge is paid for, and the baseline runs before it too, so BASELINE never pays for it.
+    // The Reading's own questions wait for the challenge's, so the owner answers them in one go.
+    let overlap = dirty_overlap(&s.units, &s.user_changes_before);
+    let dirty_decided = s.decisions.iter().any(|d| d.id == "DIRTY");
+    let mut mechanical = Vec::new();
+    if !overlap.is_empty() && !dirty_decided {
+        mechanical.push(dirty_escalation(&overlap));
+    }
+    mechanical.extend(s.kernel_escalations.iter().cloned());
+    if !mechanical.is_empty() {
+        let mut escalations = reading_escalations(s);
+        for e in mechanical {
+            if !escalations.iter().any(|x| x.id == e.id) {
+                escalations.push(e);
+            }
+        }
+        s.phase = Phase::Done;
+        out.push(Command::Escalate(escalations));
+        return;
+    }
+    s.committable = committable(&s.user_changes_before, &overlap, dirty_decided);
+    let names: Vec<String> = s.check_cmds.iter().map(|(n, _)| n.clone()).collect();
+    s.phase = Phase::Baseline;
+    checks(s, String::from("check:baseline"), names, out);
+}
+
+/// The challenge, after the baseline (`build::on_baseline`).
+pub fn challenge(s: &mut RunState, out: &mut Vec<Command>) {
+    let task_id = s
+        .reading
+        .as_ref()
+        .map(|r| r.task_id.clone())
+        .unwrap_or_default();
     let stage = s.pipeline().challenge.clone();
     let vars = challenge_vars(s, &task_id);
     s.phase = Phase::Challenging;
@@ -173,33 +206,24 @@ pub fn on_challenge(s: &mut RunState, a: &Answer, out: &mut Vec<Command>) {
         )));
     }
     s.challenge = challenge;
-    let overlap = dirty_overlap(&s.units, &s.user_changes_before);
-    let dirty_decided = s.decisions.iter().any(|d| d.id == "DIRTY");
-    let mut escalations = s
-        .reading
-        .as_ref()
-        .map(|r| r.escalations.clone())
-        .unwrap_or_default();
+    // DIRTY and the kernel's escalations stopped the run before the baseline (`on_read`).
+    let mut escalations = reading_escalations(s);
     if let Some(c) = &s.challenge {
         escalations.extend(c.escalations.iter().cloned());
-    }
-    if !overlap.is_empty() && !dirty_decided {
-        escalations.push(dirty_escalation(&overlap));
-    }
-    for e in &s.kernel_escalations {
-        if !escalations.iter().any(|x| x.id == e.id) {
-            escalations.push(e.clone());
-        }
     }
     if !escalations.is_empty() {
         s.phase = Phase::Done;
         out.push(Command::Escalate(escalations));
         return;
     }
-    s.committable = committable(&s.user_changes_before, &overlap, dirty_decided);
-    let names: Vec<String> = s.check_cmds.iter().map(|(n, _)| n.clone()).collect();
-    s.phase = Phase::Baseline;
-    checks(s, String::from("check:baseline"), names, out);
+    super::build::start_layer(s, 0, out);
+}
+
+fn reading_escalations(s: &RunState) -> Vec<Escalation> {
+    s.reading
+        .as_ref()
+        .map(|r| r.escalations.clone())
+        .unwrap_or_default()
 }
 
 /// A planned edit on top of the user's uncommitted work would mix their changes into the commit.

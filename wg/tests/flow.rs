@@ -49,8 +49,8 @@ fn t01_graph_reading_challenge_parallel_layer_blamed_fix_dependent_unit_review_m
         o.calls,
         s(&[
             "read",
-            "challenge",
             "check:baseline",
+            "challenge",
             "work:a",
             "work:b",
             "check:L1",
@@ -111,7 +111,11 @@ fn t03_a_plan_over_dirty_files_escalates_before_any_edit() {
         dirty: vec!["src/b.js", "notes.md"],
         ..Opts::default()
     });
-    assert_eq!(o.calls, s(&["read", "challenge"]));
+    assert_eq!(
+        o.calls,
+        s(&["read"]),
+        "DIRTY stops the run before the challenge"
+    );
     assert_eq!(o.result["status"], "needs_decision");
     assert_eq!(ids(&o.result["escalations"]), ["DIRTY"]);
     assert!(o.result["escalations"][0]["question"]
@@ -232,7 +236,7 @@ fn t07_a_critical_escalation_stops_the_run_before_any_edit() {
         challenge: json!({ "added": [{ "id": "ASM-003", "summary": "retry safety" }], "assign": [], "escalations": [asm] }),
         ..Opts::default()
     });
-    assert_eq!(o.calls, s(&["read", "challenge"]));
+    assert_eq!(o.calls, s(&["read", "check:baseline", "challenge"]));
     assert_eq!(o.result["status"], "needs_decision");
     assert_eq!(ids(&o.result["escalations"]), ["FM-002", "ASM-003"]);
     assert_eq!(o.result["taskId"], "T-001");
@@ -589,8 +593,8 @@ fn t20a_sandbox_unavailable_a_risky_unit_and_its_dependants_are_skipped_with_the
         o.calls,
         s(&[
             "read",
-            "challenge",
             "check:baseline",
+            "challenge",
             "work:c",
             "check:L1",
             "review#1"
@@ -677,8 +681,8 @@ fn t21_a_layer_that_never_passes_climbs_haiku_sonnet_opus_opus_high_then_stops_w
         o.calls,
         s(&[
             "read",
-            "challenge",
             "check:baseline",
+            "challenge",
             "work:a",
             "check:L1",
             "fix:a#1",
