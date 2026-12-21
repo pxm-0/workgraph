@@ -17,7 +17,7 @@ opus prices.
 The usual fix is a hand-written `CLAUDE.md`, `AGENTS.md` or `.ai/` folder, and it doesn't fit
 here for two reasons:
 
-- Stages run with `--setting-sources user` (`wg/src/claude/argv.rs`), so a target repo's project
+- Stages run with `--setting-sources ""` (`wg/src/claude/argv.rs`), so a target repo's project
   `CLAUDE.md` and settings never reach a stage. That is deliberate isolation and should stay.
 - Hand-written prose goes stale, and workgraph's own stance is that prose is a stopgap that
   retires once a check exists. A stale map misleads the Reader, which is worse than no map.

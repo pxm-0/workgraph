@@ -43,7 +43,8 @@ Do not look for a Haruspex CLI: `wg` uses only the one pinned in `~/.workgraph/f
   Report any other failing doctor check and stop.
 - Offer to add `ask` rules to the owner's user settings for `Bash(*wg finalize*)`,
   `Bash(*wg approve*)`, `Bash(*wg self*)` and `Bash(*wg config*)`, so even a hijacked session hits
-  a real prompt. Add them only after a yes; `wg doctor` accepts exactly these `ask` rules.
+  a real prompt. Add them only after a yes. Factory children never load user settings, so these
+  rules guard only this session.
 
 ## 3. Run
 

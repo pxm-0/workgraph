@@ -33,8 +33,11 @@ pub fn argv(i: &Input) -> Vec<String> {
         i.runaway_usd.to_string(),
         "--permission-mode".into(),
         "dontAsk".into(),
+        // No user, project or local settings: the owner's hooks, rules and output style stay out of
+        // every child, and the target repo's .claude/settings*.json never loads. Plugins come only
+        // from the --settings profile below.
         "--setting-sources".into(),
-        "user".into(),
+        "".into(),
         "--strict-mcp-config".into(),
         "--mcp-config".into(),
         r#"{"mcpServers":{}}"#.into(),
@@ -95,7 +98,7 @@ mod tests {
             "--permission-mode",
             "dontAsk",
             "--setting-sources",
-            "user",
+            "",
             "--strict-mcp-config",
             "--mcp-config",
             r#"{"mcpServers":{}}"#,
