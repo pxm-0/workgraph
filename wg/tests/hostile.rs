@@ -372,7 +372,11 @@ fn an_unapproved_check_command_escalates_checks() {
         approve_checks: false,
         ..Opts::default()
     });
-    assert_eq!(o.calls, ["read", "challenge"]);
+    assert_eq!(
+        o.calls,
+        ["read"],
+        "CHECKS stops the run before the challenge"
+    );
     assert_eq!(o.result["status"], "needs_decision");
     let e = &o.result["escalations"][0];
     assert_eq!(e["id"], "CHECKS");
@@ -434,7 +438,11 @@ fn every_required_check_already_failing_ends_needs_decision_instead_of_shipping_
     });
     assert_eq!(o.result["status"], "needs_decision");
     assert_eq!(ids(&o.result["escalations"]), ["BASELINE"]);
-    assert!(!o.calls.iter().any(|c| c.starts_with("work")));
+    assert_eq!(
+        o.calls,
+        ["read", "check:baseline"],
+        "BASELINE stops the run before the challenge"
+    );
 }
 
 #[test]

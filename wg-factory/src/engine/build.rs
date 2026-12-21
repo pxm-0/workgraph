@@ -73,7 +73,7 @@ fn on_baseline(
         )));
     }
     s.layers = layers;
-    start_layer(s, 0, out);
+    super::read::challenge(s, out);
 }
 
 /// Starts the first layer at or after `from` that has a runnable unit; else moves to review.
