@@ -75,6 +75,7 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         "user-changes-file",
         "decisions-file",
         "run-id",
+        "replay-run",
     ])?;
     not_an_agent("wg run")?;
     let task = std::fs::read_to_string(a.need("task-file")?)
@@ -137,6 +138,26 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         Some(p) => read_json(p, "the user-changes file")?,
         None => git::dirty_in(&repo)?,
     };
+    let decided = decisions(a.get("decisions-file"))?;
+    let stamp = crate::claude::replay::planning_stamp(&task, &git::head(&repo)?, &user_changes);
+    // A rerun after a mechanical decision reuses its earlier run's Reading and challenge.
+    let (replay, replay_skipped) = match a.get("replay-run") {
+        None => (crate::claude::replay::Replay::none(), None),
+        Some(r) => {
+            ids::run_id(r)?;
+            let ids: Vec<String> = decided.iter().map(|d| d.id.clone()).collect();
+            match crate::claude::replay::Replay::planning(
+                &dirs.run(r),
+                &crate::claude::replay::binary_hash(),
+                &assets.hash(),
+                &stamp,
+                &ids,
+            ) {
+                Ok(rep) => (rep, None),
+                Err(why) => (crate::claude::replay::Replay::none(), Some(why)),
+            }
+        }
+    };
     let ctx = RunCtx {
         ports: Ports {
             proc: &RealProc,
@@ -159,7 +180,7 @@ pub fn run(args: &[String]) -> Result<Value, String> {
         haruspex_cli: hx.cli.to_string_lossy().into_owned(),
         plugins: crate::claude::auth::plugin_profile(&dirs.home, &cfg.keep_plugins),
         user: std::env::var("USER").unwrap_or_default(),
-        replay: crate::claude::replay::Replay::none(),
+        replay,
         assets: assets.clone(),
         shift: None,
         run_dir: run_dir.clone(),
@@ -168,12 +189,19 @@ pub fn run(args: &[String]) -> Result<Value, String> {
     ctx.journal.append(
         "run_started",
         json!({ "repo": repo, "slug": slug, "binary": crate::claude::replay::binary_hash(), "version": env!("CARGO_PKG_VERSION"),
-                "assets": assets.hash(), "pipeline": "dev", "memory_import": imported }),
+                "assets": assets.hash(), "pipeline": "dev", "memory_import": imported,
+                "task_sha256": stamp["task_sha256"], "head": stamp["head"], "user_changes": stamp["user_changes"] }),
     )?;
+    if let Some(why) = replay_skipped {
+        ctx.journal.append(
+            "warning",
+            json!({ "warning": format!("planning from scratch: {why}") }),
+        )?;
+    }
     let start = Start {
         title: task.lines().next().unwrap_or_default().to_string(),
         task,
-        decisions: decisions(a.get("decisions-file"))?,
+        decisions: decided,
         resume_task,
         initialized_earlier: a.on("initialized"),
         user_changes_before: user_changes,
