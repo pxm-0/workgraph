@@ -31,6 +31,9 @@ pub struct Kernel {
     pub baseline_done: bool,
     pub gate: Vec<String>,
     pub left_out: Vec<String>,
+    /// Required checks whose attempts disagreed at the baseline: they stay in the gate, and a
+    /// later flaky result of theirs counts as passed (`checks::run_with`).
+    pub flaky: Vec<String>,
     pub checks: Vec<CheckResult>,
     pub review_pass: Option<ReviewPass>,
     /// The latest review reply, for the PR body.
@@ -405,6 +408,11 @@ impl Kernel {
     /// rerun only those that also failed at the task's first clean baseline.
     pub fn record_baseline(&mut self, results: &[CheckResult]) {
         let floor = self.baseline_floor.clone();
+        self.flaky = results
+            .iter()
+            .filter(|r| r.flaky())
+            .map(|r| r.name().to_string())
+            .collect();
         self.left_out = results
             .iter()
             .filter(|r| !r.passed())

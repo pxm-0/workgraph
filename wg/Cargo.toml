@@ -32,6 +32,10 @@ name = "flow"
 path = "tests/flow.rs"
 
 [[test]]
+name = "flake_flow"
+path = "tests/flake_flow.rs"
+
+[[test]]
 name = "methods_flow"
 path = "tests/methods_flow.rs"
 

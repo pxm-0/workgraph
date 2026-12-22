@@ -107,6 +107,13 @@ branch on the private pxm-0/workgraph-eval (never its main). `wg self status`, `
 `rollback` are yours; there are no dollar caps, only run counts, and every eval's spend is in
 the self-ledger and the shift report.
 
+**Flaky checks.** With `[limits].flake_reruns = 1` (or 2) in `factory.toml`, the kernel reruns a
+failed check at the same tree before anyone is blamed. A check whose attempts disagree at the
+baseline stays in the gate, and its later flakes count as passed; a flake that first shows after
+an edit counts as failed, and the Fixer is told it is intermittent. Every flake is listed in the
+run's `flakyChecks`. Off by default. `python3 scripts/flake-scan.py` measures flakes in past runs
+first (`docs/design/flake-triage-proposal.md`).
+
 ## Memory
 
 One file per repo, `~/.workgraph/memory/<owner>__<repo>.json` (a repo's old

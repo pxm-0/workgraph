@@ -130,6 +130,16 @@ pub fn output(ctx: &RunCtx, ran: &Ran) -> Result<Value, String> {
             .collect::<Vec<_>>()),
     );
     o.insert("checksAlreadyFailing".into(), json!(k.left_out));
+    o.insert(
+        "flakyChecks".into(),
+        json!(k
+            .checks
+            .iter()
+            .filter(|c| c.flaky())
+            .map(|c| json!({ "name": c.name(), "label": c.nonce(), "tree": c.tree(),
+                             "attempts": c.attempts(), "counted": if c.passed() { "passed" } else { "failed" } }))
+            .collect::<Vec<_>>()),
+    );
     o.insert("reviewRepros".into(), json!(k.review_repros));
     o.insert(
         "fixLadder".into(),

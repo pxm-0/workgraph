@@ -11,6 +11,9 @@ use std::path::Path;
 
 /// Compiled ceilings.
 pub const MAX_CALLS_PER_TASK: u32 = 60;
+/// Reruns of a failed check at the same tree, to tell a flaky check from a broken one. Off (0)
+/// unless `[limits].flake_reruns` turns it on; never more than this.
+pub const MAX_FLAKE_RERUNS: u32 = 2;
 pub const RUNAWAY_PER_CALL_USD: u32 = 25;
 pub const MAX_TURNS: u32 = 100;
 
@@ -88,6 +91,7 @@ struct Limits {
     max_eval_runs_per_pr: Option<u32>,
     max_self_prs_per_day: Option<u32>,
     max_self_prs_per_week: Option<u32>,
+    flake_reruns: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -196,6 +200,8 @@ pub struct Config {
     pub sandbox: crate::sandbox::config::Machine,
     pub max_calls_per_task: u32,
     pub runaway_per_call_usd: u32,
+    /// See `MAX_FLAKE_RERUNS`.
+    pub flake_reruns: u32,
     pub auth: Auth,
     /// Plugin names (before the `@`) left enabled in children; every other one is turned off.
     pub keep_plugins: Vec<String>,
@@ -345,6 +351,7 @@ pub fn parse(text: &str) -> Result<Config, String> {
             RUNAWAY_PER_CALL_USD,
             "runaway_per_call_usd",
         )?,
+        flake_reruns: f.limits.flake_reruns.unwrap_or(0).min(MAX_FLAKE_RERUNS),
         auth,
         keep_plugins: crate::packs::keep(f.claude.keep_plugins, &f.skill_pack),
         skill_packs: f.skill_pack,
@@ -408,6 +415,14 @@ mod tests {
         assert!(c.haruspex.is_none());
         let c = parse("[limits]\nmax_calls_per_task = 400\nrunaway_per_call_usd = 5\n").unwrap();
         assert_eq!((c.max_calls_per_task, c.runaway_per_call_usd), (60, 5));
+        assert_eq!(
+            c.flake_reruns, 0,
+            "reruns are off unless the owner turns them on"
+        );
+        let c = parse("[limits]\nflake_reruns = 1\n").unwrap();
+        assert_eq!(c.flake_reruns, 1);
+        let c = parse("[limits]\nflake_reruns = 9\n").unwrap();
+        assert_eq!(c.flake_reruns, MAX_FLAKE_RERUNS);
     }
 
     #[test]

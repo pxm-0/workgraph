@@ -15,12 +15,40 @@ pub const CHECK_TIMEOUT: Duration = Duration::from_secs(600);
 /// The results, the changed files and, in the sandbox, the job's evidence.
 pub type Ran = (Vec<CheckResult>, Vec<String>, Option<SandboxRun>);
 
+/// How the kernel treats a check that fails: `reruns` more attempts at the same tree, and the
+/// names already known to be flaky in this run (flaky at its baseline).
+#[derive(Clone, Debug, Default)]
+pub struct Flake {
+    pub reruns: u32,
+    pub known: Vec<String>,
+}
+
 /// The results and the changed files, or why no check could run (the run then stops, or parks
-/// when the sandbox is what failed: such errors start with `sandbox unavailable`).
+/// when the sandbox is what failed: such errors start with `sandbox unavailable`). No reruns.
 pub fn run(ctx: &RunCtx, label: &str, names: &[String], tainted: bool) -> Result<Ran, String> {
+    run_with(ctx, label, names, tainted, &Flake::default())
+}
+
+/// As `run`, rerunning a failed check up to `flake.reruns` times at the same tree. Attempts that
+/// disagree make the check flaky. A flaky check counts as passed only at the baseline (so it stays
+/// in the gate) or when it was already flaky there; otherwise it counts as failed, because the
+/// change may have brought in the race. A proof check is never rerun (its one result is the
+/// proof), and neither is a sandboxed one yet: each sandbox job is one piece of evidence.
+pub fn run_with(
+    ctx: &RunCtx,
+    label: &str,
+    names: &[String],
+    tainted: bool,
+    flake: &Flake,
+) -> Result<Ran, String> {
     if tainted {
         return in_sandbox(ctx, label, names);
     }
+    let reruns = if label.starts_with("prove:") {
+        0
+    } else {
+        flake.reruns
+    };
     let mut commands = Vec::new();
     for n in names {
         let entry = ctx
@@ -31,17 +59,52 @@ pub fn run(ctx: &RunCtx, label: &str, names: &[String], tainted: bool) -> Result
     }
     let mut raw = Vec::new();
     for (name, cmd) in &commands {
-        let (code, tail) = ctx.ports.checks.run(label, cmd, CHECK_TIMEOUT)?;
-        raw.push((name.clone(), cmd.clone(), code, tail));
+        let mut tries = vec![ctx.ports.checks.run(label, cmd, CHECK_TIMEOUT)?];
+        while tries.last().is_some_and(|t| t.0 != 0) && tries.len() <= reruns as usize {
+            tries.push(ctx.ports.checks.run(label, cmd, CHECK_TIMEOUT)?);
+        }
+        let counts = label == "check:baseline" || flake.known.contains(name);
+        let (code, tail) = counted(&tries, counts);
+        let attempts = tries.iter().map(|t| t.0).collect::<Vec<_>>();
+        raw.push((name.clone(), cmd.clone(), code, tail, attempts));
     }
     let tree = ctx.ports.repo.tree()?;
     let changed = ctx.ports.repo.changed()?;
     let results: Vec<CheckResult> = raw
-        .iter()
-        .map(|(n, c, code, tail)| CheckResult::new(n, c, *code, tail, &tree, label))
+        .into_iter()
+        .map(|(n, c, code, tail, attempts)| {
+            CheckResult::new(&n, &c, code, &tail, &tree, label).with_attempts(attempts)
+        })
         .collect();
     journal(ctx, label, &tree, &results)?;
     Ok((results, changed, None))
+}
+
+/// The exit code and output a check's attempts count as. Agreeing attempts count as the first. A
+/// flaky check counts as its pass when `flaky_passes`, else as its first failure, with a note the
+/// Fixer and blame both see.
+fn counted(tries: &[(i64, String)], flaky_passes: bool) -> (i64, String) {
+    let failed = tries.iter().filter(|t| t.0 != 0).count();
+    let pass = tries.iter().find(|t| t.0 == 0);
+    let fail = tries.iter().find(|t| t.0 != 0);
+    let n = tries.len();
+    match (pass, fail) {
+        (Some(p), Some(_)) if flaky_passes => (
+            0,
+            format!(
+                "flaky: failed {failed} of {n} attempts at this tree; counted as passed because it was already flaky at the baseline\n{}",
+                p.1
+            ),
+        ),
+        (Some(_), Some(f)) => (
+            f.0,
+            format!(
+                "intermittent: failed {failed} of {n} attempts at this tree and was not flaky at the baseline, so the change may have brought in a race or an order dependency\n{}",
+                f.1
+            ),
+        ),
+        _ => tries[0].clone(),
+    }
 }
 
 fn journal(ctx: &RunCtx, label: &str, tree: &str, results: &[CheckResult]) -> Result<(), String> {
@@ -49,7 +112,7 @@ fn journal(ctx: &RunCtx, label: &str, tree: &str, results: &[CheckResult]) -> Re
         "checks_run",
         json!({ "label": label, "tree": tree,
                 "target": results.first().map_or("host", |r| r.target().name()),
-                "results": results.iter().map(|r| json!({ "name": r.name(), "exit": r.exit_code() })).collect::<Vec<_>>() }),
+                "results": results.iter().map(|r| json!({ "name": r.name(), "exit": r.exit_code(), "attempts": r.attempts() })).collect::<Vec<_>>() }),
     )?;
     Ok(())
 }
@@ -109,4 +172,35 @@ pub fn outcomes(results: &[CheckResult]) -> Vec<CheckOutcome> {
             output_tail: r.output_tail().into(),
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::counted;
+
+    fn t(code: i64, out: &str) -> (i64, String) {
+        (code, out.to_string())
+    }
+
+    #[test]
+    fn agreeing_attempts_count_as_the_first() {
+        assert_eq!(counted(&[t(0, "ok")], false), t(0, "ok"));
+        assert_eq!(counted(&[t(1, "a"), t(2, "b")], true), t(1, "a"));
+    }
+
+    #[test]
+    fn a_flaky_check_passes_only_when_allowed_and_always_says_so() {
+        let tries = [t(1, "FAIL x"), t(0, "ok")];
+        let (code, out) = counted(&tries, true);
+        assert_eq!(code, 0);
+        assert!(out.starts_with("flaky: failed 1 of 2 attempts"), "{out}");
+        assert!(out.ends_with("ok"));
+        let (code, out) = counted(&tries, false);
+        assert_eq!(code, 1);
+        assert!(
+            out.starts_with("intermittent: failed 1 of 2 attempts"),
+            "{out}"
+        );
+        assert!(out.ends_with("FAIL x"));
+    }
 }

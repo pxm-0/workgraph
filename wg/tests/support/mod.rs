@@ -501,7 +501,11 @@ pub fn config_qa(
         (false, false) => format!("{extra}\n{repo}{qa_line}"),
     };
     let checks: Vec<(&str, &str)> = checks.iter().chain(qa).copied().collect();
-    let mut text = format!("{extra}\n[limits]\nmax_calls_per_task = {max_calls}\n");
+    // A `flake_reruns = N` line in `extra` joins the one `[limits]` table written here.
+    let (limits, extra): (Vec<&str>, Vec<&str>) =
+        extra.lines().partition(|l| l.starts_with("flake_reruns"));
+    let (limits, extra) = (limits.join("\n"), extra.join("\n"));
+    let mut text = format!("{extra}\n[limits]\nmax_calls_per_task = {max_calls}\n{limits}\n");
     if approve {
         for (n, c) in &checks {
             text.push_str(&format!(

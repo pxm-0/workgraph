@@ -411,7 +411,11 @@ impl Loop<'_> {
             self.queue
                 .push_back(Event::RiskUpdated(self.k.risk_view(self.ctx)));
         }
-        match crate::checks::run(self.ctx, label, &names, self.k.tainted) {
+        let flake = crate::checks::Flake {
+            reruns: self.ctx.cfg.flake_reruns,
+            known: self.k.flaky.clone(),
+        };
+        match crate::checks::run_with(self.ctx, label, &names, self.k.tainted, &flake) {
             Err(why) if why.starts_with("sandbox unavailable") => {
                 self.ctx
                     .journal

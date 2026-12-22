@@ -71,6 +71,8 @@ pub struct CheckResult {
     tree: String,
     nonce: String,
     target: Target,
+    /// Every attempt's exit code at `tree`, in order; one unless the check failed and was rerun.
+    attempts: Vec<i64>,
 }
 
 impl CheckResult {
@@ -90,7 +92,23 @@ impl CheckResult {
             tree: tree.into(),
             nonce: nonce.into(),
             target: Target::Host,
+            attempts: vec![exit_code],
         }
+    }
+
+    /// The same result, with every attempt the kernel made at this tree.
+    pub(crate) fn with_attempts(mut self, attempts: Vec<i64>) -> CheckResult {
+        self.attempts = attempts;
+        self
+    }
+
+    pub fn attempts(&self) -> &[i64] {
+        &self.attempts
+    }
+
+    /// Attempts at one tree disagreed: some passed and some failed.
+    pub fn flaky(&self) -> bool {
+        self.attempts.contains(&0) && self.attempts.iter().any(|c| *c != 0)
     }
 
     /// The same check, run in the sim sandbox and checked against the job sent.
