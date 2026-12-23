@@ -16,6 +16,22 @@ fn overlay_with_card() -> std::path::PathBuf {
 }
 
 #[test]
+fn the_reader_gets_the_approved_checks_and_the_reviewer_the_kernels_results() {
+    let o = run(Opts {
+        units: vec![unit("a", json!({}))],
+        ..Opts::default()
+    });
+    assert!(o.prompt("read").contains("- test: npm test\n"));
+    assert!(o.prompt("review#1").contains("- check:test exit 0\n"));
+    let o = run(Opts {
+        units: vec![unit("a", json!({}))],
+        approve_checks: false,
+        ..Opts::default()
+    });
+    assert!(!o.prompt("read").contains("The owner approved these"));
+}
+
+#[test]
 fn an_enabled_card_reaches_its_role_and_no_other() {
     let o = run(Opts {
         units: vec![unit("b", json!({}))],

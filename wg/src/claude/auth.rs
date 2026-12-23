@@ -34,6 +34,8 @@ pub fn env(p: &Provider, i: &EnvInput) -> Vec<(String, String)> {
         ),
         ("WG_AGENT".into(), "1".into()),
         ("ARGUS_SSH_HOST".into(), "oreochiserver-sim".into()),
+        // Five-minute cache writes cost 1.25x input; a subscription's default one-hour writes 2x.
+        ("FORCE_PROMPT_CACHING_5M".into(), "1".into()),
     ];
     if let Kind::Gateway { base_url } = &p.kind {
         e.push(("ANTHROPIC_BASE_URL".into(), base_url.clone()));
