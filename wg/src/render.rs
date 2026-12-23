@@ -26,10 +26,19 @@ pub const VARS: &[&str] = &[
     "methods",
     "knowledge",
     "wiki_task",
+    "approved_checks",
+    "check_results",
 ];
 
 /// Variables only the kernel sets.
-pub const KERNEL_VARS: &[&str] = &["hx", "methods", "knowledge", "wiki_task"];
+pub const KERNEL_VARS: &[&str] = &[
+    "hx",
+    "methods",
+    "knowledge",
+    "wiki_task",
+    "approved_checks",
+    "check_results",
+];
 
 fn fence_title(name: &str) -> Option<&'static str> {
     match name {

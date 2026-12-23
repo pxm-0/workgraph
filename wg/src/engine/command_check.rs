@@ -7,6 +7,7 @@ use super::RunCtx;
 use crate::claude::policy::{policy, Ctx as PolicyCtx};
 use crate::claude::runner::Request;
 use crate::guard::hook::SandboxGrant;
+use crate::tokens::CheckResult;
 use crate::untrusted::Ctx as ParseCtx;
 use wg_factory::api::{LlmCall, Role, Tier};
 
@@ -55,6 +56,58 @@ pub fn approved(ctx: &RunCtx, k: &Kernel, with_qa: bool) -> Vec<(String, String)
         .filter_map(|n| ctx.cfg.check(&ctx.repo_name, n))
         .map(|e| (e.project.clone(), e.factory.clone()))
         .collect()
+}
+
+/// The repo's owner-approved checks for the Reader, so it names them instead of proposing commands
+/// that stop the run at CHECKS (design §9.3). Nothing approved renders as nothing.
+fn approved_checks(cfg: &crate::config::Config, repo: &str) -> String {
+    let names: std::collections::BTreeSet<&str> = cfg
+        .checks
+        .iter()
+        .filter(|c| c.repo == repo)
+        .map(|c| c.name.as_str())
+        .collect();
+    let lines: Vec<String> = names
+        .into_iter()
+        .filter_map(|n| cfg.check(repo, n))
+        .map(|c| {
+            let kind = c.kind.as_ref().map_or(String::new(), |k| format!(" ({k})"));
+            format!("- {}{kind}: {}", c.name, c.project)
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\nThe owner approved these check commands for this repo (name: command). In step 6 use these names and exact commands wherever they prove the work; any other name or command stops the run until the owner approves it:\n{}\n",
+        lines.join("\n")
+    )
+}
+
+/// The kernel's latest result per check at `tree`, for the Reviewer. On the Mac its shell has another
+/// PATH and environment than the kernel's checks, so its own rerun can fail where theirs passed; a
+/// tainted task runs both in the sandbox, so there a missing module may be the change's fault.
+fn check_results(checks: &[CheckResult], tree: &str, tainted: bool) -> String {
+    let latest: std::collections::BTreeMap<&str, &CheckResult> =
+        checks.iter().map(|c| (c.name(), c)).collect();
+    let lines: Vec<String> = latest
+        .values()
+        .filter(|c| c.tree() == tree)
+        .map(|c| format!("- check:{} exit {}", c.name(), c.exit_code()))
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    let shell = if tainted {
+        ""
+    } else {
+        " Your shell has a different PATH and environment from the kernel's, so a command that fails there only because a program, module or host is missing from your shell says nothing about the change: it is not a finding or a failed criterion."
+    };
+    format!(
+        "\nThe kernel already ran these checks on exactly the tree you are reviewing:\n{}\nThese results are the evidence for `check:<name>`: do not run a check again as it stands. Run a check command only with added arguments, to show one specific problem.{}\n",
+        lines.join("\n"),
+        shell
+    )
 }
 
 /// Turns a factory call into the kernel's request, or refuses it.
@@ -151,6 +204,18 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
         ),
         _ => String::new(),
     };
+    let approved_checks = match c.role {
+        Role::Reader => approved_checks(ctx.cfg, &ctx.repo_name),
+        _ => String::new(),
+    };
+    let check_results = match c.role {
+        Role::Reviewer => check_results(
+            &k.checks,
+            &ctx.ports.repo.tree().map_err(refuse)?,
+            k.tainted,
+        ),
+        _ => String::new(),
+    };
     let prompt = crate::render::render(
         template,
         &c.vars,
@@ -159,6 +224,8 @@ pub fn llm(ctx: &RunCtx, k: &Kernel, c: &LlmCall, max_units: usize) -> Result<Re
             ("methods", methods),
             ("knowledge", knowledge),
             ("wiki_task", wiki_task),
+            ("approved_checks", approved_checks),
+            ("check_results", check_results),
         ],
     )
     .map_err(refuse)?;
@@ -398,6 +465,44 @@ mod tests {
         let mut none = kernel(&["r"]);
         none.reading.as_mut().unwrap().proof = None;
         assert!(refused(&none).contains("needs a Reading with a proof"));
+    }
+
+    #[test]
+    fn the_reviewer_sees_the_latest_result_per_check_at_its_tree_only() {
+        let r = |name: &str, exit, tree: &str| CheckResult::new(name, "c", exit, "", tree, "l");
+        let got = check_results(
+            &[r("lint", 0, "t1"), r("test", 0, "t2"), r("test", 1, "t2")],
+            "t2",
+            false,
+        );
+        assert!(got.contains("- check:test exit 1\n"), "{got}");
+        assert!(!got.contains("exit 0"), "superseded or stale: {got}");
+        assert!(got.contains("Your shell has a different PATH"));
+        assert!(!check_results(&[r("test", 0, "t2")], "t2", true).contains("Your shell"));
+        assert_eq!(check_results(&[r("test", 0, "t1")], "t2", false), "");
+    }
+
+    #[test]
+    fn the_reader_sees_this_repos_latest_approved_commands() {
+        let entry = |repo: &str, name: &str, cmd: &str| crate::config::CheckEntry {
+            repo: repo.into(),
+            name: name.into(),
+            project: cmd.into(),
+            factory: "factory-only".into(),
+            kind: None,
+        };
+        let mut cfg = crate::config::parse("").unwrap();
+        cfg.checks = vec![
+            entry("o/r", "test", "old"),
+            entry("o/r", "test", "npm test"),
+            entry("o/other", "lint", "npm run lint"),
+        ];
+        let got = approved_checks(&cfg, "o/r");
+        assert!(got.contains("- test: npm test\n"), "{got}");
+        for hidden in ["old", "lint", "factory-only"] {
+            assert!(!got.contains(hidden), "{hidden}: {got}");
+        }
+        assert_eq!(approved_checks(&cfg, "o/none"), "");
     }
 
     #[test]

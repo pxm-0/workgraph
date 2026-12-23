@@ -459,8 +459,9 @@ claude -p --output-format json \
   `PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
   `TMPDIR=~/.workgraph-work/tmp/<run>` (written `<run>/tmp` below; it is outside the denied
   `~/.workgraph/` tree, as are the worktrees),
-  `WG_RUN`, `WG_GUARD_MANIFEST`, `WG_AGENT=1`, `ARGUS_SSH_HOST=oreochiserver-sim`, and, for a
-  gateway provider only, `ANTHROPIC_BASE_URL` from its profile. No key variable
+  `WG_RUN`, `WG_GUARD_MANIFEST`, `WG_AGENT=1`, `ARGUS_SSH_HOST=oreochiserver-sim`,
+  `FORCE_PROMPT_CACHING_5M=1` (five-minute cache writes cost 1.25x input, one-hour ones 2x), and,
+  for a gateway provider only, `ANTHROPIC_BASE_URL` from its profile. No key variable
   (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or any provider's) ever reaches a child.
   `GH_TOKEN`, `SSH_AUTH_SOCK` and cloud credentials never reach a child. `HOME`/`USER` stay for
   keychain-based subscription auth.
@@ -1547,6 +1548,12 @@ After Read, the kernel requires, for every name in the task's `required_checks`:
 The kernel itself runs only the paired `factory` string (with `factory_compose`); the mapping
 from name to factory string never leaves the kernel, so the committed `project.json` stays
 repo-neutral and the owner's own verify never runs against the factory's compose project.
+
+The kernel lists the repo's approved names and `project` commands in the Reader's prompt, so a
+Reading reuses them. The Reviewer's prompt lists the kernel's latest result per check at the
+current tree. Unless the task is tainted (both run in the sandbox), the Reviewer's shell has the
+child environment, not the one checks run in, so a program, module or host missing there is no
+evidence against the change.
 
 On a mismatch or an unknown name:
 

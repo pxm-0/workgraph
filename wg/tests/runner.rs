@@ -226,7 +226,8 @@ fn every_call_runs_with_the_cleared_env_and_the_guard_hook() {
                 "WG_RUN",
                 "WG_GUARD_MANIFEST",
                 "WG_AGENT",
-                "ARGUS_SSH_HOST"
+                "ARGUS_SSH_HOST",
+                "FORCE_PROMPT_CACHING_5M"
             ]
         );
         for f in [
