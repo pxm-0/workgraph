@@ -115,10 +115,6 @@ impl Dirs {
     pub fn eval_work(&self) -> PathBuf {
         self.work().join("eval")
     }
-
-    pub fn claude_settings(&self) -> PathBuf {
-        self.home.join(".claude").join("settings.json")
-    }
 }
 
 /// Creates `dir` (and parents) readable only by the owner.

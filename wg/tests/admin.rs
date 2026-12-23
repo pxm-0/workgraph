@@ -207,15 +207,11 @@ fn doctor_reports_each_check_and_refuses_user_allow_rules() {
         .iter()
         .map(|c| c["check"].as_str().unwrap())
         .collect();
-    for n in [
-        "factory.toml",
-        "user permissions",
-        "claude",
-        "haruspex pin",
-        "dev pipeline",
-    ] {
+    for n in ["factory.toml", "claude", "haruspex pin", "dev pipeline"] {
         assert!(names.contains(&n), "{n}");
     }
+    // Children run with no user setting source, so a user allow rule no longer reaches them and
+    // must not refuse the run: it gets past that point and stops at the missing Haruspex pin.
     fs::create_dir_all(h.join(".claude")).unwrap();
     fs::write(
         h.join(".claude/settings.json"),
@@ -223,22 +219,21 @@ fn doctor_reports_each_check_and_refuses_user_allow_rules() {
     )
     .unwrap();
     let (_, v) = wg(&h, &h, &["doctor"]);
-    let perm = v["checks"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|c| c["check"] == "user permissions")
-        .unwrap()
-        .clone();
-    assert_eq!(perm["ok"], false);
+    assert!(
+        v["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["check"] != "user permissions"),
+        "{v}"
+    );
     let task = h.join("task.txt");
     fs::write(&task, "x").unwrap();
     let (code, v) = wg(&h, &h, &["run", "--task-file", task.to_str().unwrap()]);
     assert_eq!(code, 2);
-    assert!(
-        v["error"].as_str().unwrap().contains("permissions.allow"),
-        "{v}"
-    );
+    let err = v["error"].as_str().unwrap();
+    assert!(!err.contains("permissions.allow"), "{v}");
+    assert!(err.contains("Haruspex"), "{v}");
     let (code, _) = wg(&h, &h, &["doctor", "--bogus"]);
     assert_eq!(code, 2);
 }

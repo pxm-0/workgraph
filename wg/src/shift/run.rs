@@ -45,9 +45,6 @@ fn shift_id(dirs: &Dirs) -> Result<String, String> {
 /// Global preflight (design §7.3 step 3); any failure stops the shift before intake.
 fn preflight(dirs: &Dirs, cfg: &Config, gh: &Gh) -> Result<(), String> {
     crate::pipelines::load(crate::assets::DEV_PIPELINE, cfg.max_calls_per_task)?;
-    if let Some(p) = crate::cli::doctor::user_settings_problem(&dirs.claude_settings())? {
-        return Err(p);
-    }
     let pin = cfg.haruspex.as_ref().ok_or("no Haruspex CLI is pinned")?;
     crate::haruspex::cli::check_location(&pin.cli, &[dirs.work(), dirs.state()])?;
     if crate::haruspex::cli::sha256_file(Path::new(&pin.cli))? != pin.sha256 {

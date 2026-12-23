@@ -6,7 +6,7 @@ A Claude Code plugin plus a Rust binary, `wg`, that runs a coding task as a pipe
 contract is `docs/design/adr-001-claude-p-contract.md`.
 
 This file is for interactive sessions in this repo. The factory's own stages never read it: they
-run with `--setting-sources user`.
+run with `--setting-sources ""` (no user, project or local settings).
 
 ## Layout
 

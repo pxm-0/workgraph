@@ -442,7 +442,7 @@ claude -p --output-format json \
   --max-turns 40 \
   --max-budget-usd 25 \
   --permission-mode dontAsk \
-  --setting-sources user \
+  --setting-sources "" \
   --strict-mcp-config --mcp-config '{"mcpServers":{}}' \
   --settings ~/.workgraph/runs/r-3f9a1c/guard/challenge.settings.json \
   --allowedTools Read Glob Grep 'Skill(haruspex:haruspex)' 'Edit(.haruspex/tasks/T-001.json)' \
@@ -513,9 +513,11 @@ claude -p --output-format json \
   (compiled `runaway_per_call_usd = 25`; `factory.toml` may lower it). It is not a budget:
   per-stage dollar budgets and the per-task, per-shift and per-day ceilings are removed until
   real costs are known (§16 Phase 6).
-- **`--setting-sources user`:** a target repo's `.claude/settings*.json` is untrusted and could
-  add allow rules or hooks, so it is not loaded. User settings stay, so the owner's plugins
-  (mattpocock-skills, haruspex) and GateGuard still apply.
+- **`--setting-sources ""`:** a target repo's `.claude/settings*.json` is untrusted and could
+  add allow rules or hooks, so it is not loaded. The owner's user settings are not loaded either:
+  their hooks, rules and output style cost about 14.6k context tokens a turn (measured 2026-12-21)
+  and their allow rules would widen every role. Plugins come only from the `--settings` profile's
+  `enabledPlugins`, which `[claude] keep_plugins` sets.
 - **`--strict-mcp-config` with an empty config:** a repo's `.mcp.json` would otherwise start
   arbitrary server processes on the host.
 - **Neither flag is in the owner's documented list**, so both are Phase 0 spike items, and both
@@ -2724,7 +2726,7 @@ Each has a default the design uses until answered.
 | 8 | Unprotected `build.rs` plus host `cargo build` at install (P1) | Allowlist (new files protected), `**/build.rs` protected, installs from CI artifacts only | 12.2, 12.5 |
 | 9 | Live eval ran the candidate binary on the host with credentials (P1, P3) | Candidate Rust runs only in CI with a read-only token or in the sandbox pod on `oreochiserver-sim` (the self lane is always tainted); live eval runs the base binary with a data overlay | 12.3 |
 | 10 | Protected decisions relied on unprotected `git.rs`/`gh.rs`/`proc.rs` (two-step attack) (P1) | Those modules are kernel (protected); editable code cannot touch them | 3.1 |
-| 11 | Repo `.claude/settings` and `.mcp.json` could add hooks or servers (P1) | `--setting-sources user`, `--strict-mcp-config` with empty config (both spike-proven), with a fallback factory settings profile and refusal of repos carrying project agent config; `.claude/` and `.mcp.json` protected | 5.1, 12.2 |
+| 11 | Repo `.claude/settings` and `.mcp.json` could add hooks or servers (P1) | `--setting-sources ""` (was `user`; both keep project settings out), `--strict-mcp-config` with empty config (spike-proven), with a fallback factory settings profile and refusal of repos carrying project agent config; `.claude/` and `.mcp.json` protected | 5.1, 12.2 |
 | 12 | Editable stages could route risky checks to the host or call `haruspex approve` via a built string (P1, P3) | No process access outside the kernel; approve only in `haruspex/finalize.rs` behind `HumanApproval` | 9.4 |
 | 13 | Non-risky workers had unrestricted Bash on the host (P1) | Bash limited to owner-approved check command strings (dev stack), guard metacharacter ban; generated `Bash(<cmd>:*)` permissions as a second boundary behind a fail-closed guard | 5.2, 5.4 |
 | 14 | Agent-written `project.json` commands executed by `haruspex verify` (P1) | CHECKS pinning to `factory.toml`, re-checked right before `verify` | 9.3 |

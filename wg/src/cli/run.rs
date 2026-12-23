@@ -1,7 +1,6 @@
 //! `wg run`: one task in the current repo through the dev pipeline.
 
 use super::args::{not_an_agent, parse};
-use super::doctor::user_settings_problem;
 use crate::budget::Ledger;
 use crate::config::{self, Config};
 use crate::engine::driver::{self, Start};
@@ -97,9 +96,6 @@ pub fn run(args: &[String]) -> Result<Value, String> {
     }
     let dirs = Dirs::from_env()?;
     let cfg = load_config(&dirs)?;
-    if let Some(problem) = user_settings_problem(&dirs.claude_settings())? {
-        return Err(problem);
-    }
     let pin = cfg
         .haruspex
         .clone()
